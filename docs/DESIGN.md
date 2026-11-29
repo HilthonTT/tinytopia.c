@@ -44,7 +44,12 @@ avoid crowds, Neat Freaks hate litter, and so on.
 meeting again may fall in love. Couples have babies if their home has room. When someone dies, their friends
 grieve, for longer if there's no cemetery.
 
-**Moving out:** if happiness stays below 20% for two days, a citizen leaves town.
+**Home only covers the basics.** Eating at home costs money and only tops up a very hungry citizen;
+home showers are weak without a water tower; staying in is barely fun. Food, toilets, shops and venues
+are what keep people happy.
+
+**Moving out:** if happiness stays below 30% for a day, a citizen leaves town, and the notification names
+their worst need.
 
 ## Buildings
 
@@ -79,12 +84,25 @@ Expenses:
 - Construction and daily upkeep.
 - Raiders (if there's no police coverage).
 
+Being in debt makes every citizen unhappier and stops newcomers from arriving.
+
 Higher taxes and prices bring in more money but make citizens unhappy, and fewer newcomers arrive.
 
 ## Growth
 
 Every hour during the day, newcomers arrive (walking in from the edge road with luggage) if there is free
-housing and the town's appeal (average happiness + rating − taxes) is high enough.
+housing, there is work (few jobless adults), the treasury is not in debt, and the town's appeal (average
+happiness + rating − taxes) is high enough. Homes alone don't grow a town: jobs have to keep up.
+
+## Town requests
+
+Every few hours a resident asks the mayor for something (`requests.c`). The request is chosen from what
+the town actually lacks: the lowest average need, jobless adults, full housing, a missing clinic, fire
+station, police or water tower, plus occasional thrill-ride, greenery, happiness and growth goals. Each
+request has a deadline (18 to 36 game hours) and a cash reward that scales with population.
+
+- Met: cash (+25% per consecutive success, up to ×2), +3 rating, and a town-wide mood boost.
+- Missed: −4 rating, a town-wide mood dip, and the streak resets.
 
 ## Rendering notes
 

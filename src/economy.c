@@ -13,7 +13,7 @@ static float s_coinFxTimer;
 void EconomyInit(void) {
     Economy* e = &G.eco;
     memset(e, 0, sizeof(*e));
-    e->money = 25000;
+    e->money = 15000;
     e->minuteOfDay = 7 * 60;
     e->speed = 1;
     e->taxRate = 0.10f;
@@ -338,18 +338,47 @@ static void Hourly(void) {
         capacity += DEFS[b->def].capacity;
     }
 
+    int jobless = 0, adults = 0;
+
     for (int i = 0; i < MAX_CITIZENS; i++) {
-        if (G.citizens[i].alive && G.citizens[i].npc == 0) {
+        const Citizen* c = &G.citizens[i];
+
+        if (c->alive && c->npc == 0) {
             residents++;
+
+            if (c->age >= 16 && c->age < 67) {
+                adults++;
+                jobless += c->job < 0;
+            }
         }
     }
 
+    /* jobs: newcomers need work, or they slowly run out of money */
+    int jobs = 0;
+
+    for (int i = 0; i < G.buildingCount; i++) {
+        const Building* b = &G.buildings[i];
+
+        if (b->alive && b->built >= 1 && b->entX >= 0) {
+            jobs += DEFS[b->def].jobs;
+        }
+    }
+
+    e->jobsTotal = jobs;
+    e->jobsFilled = adults - jobless;
+    G.town.jobless = jobless;
+
     e->housingTotal = capacity;
     int free = capacity - residents;
-    float appeal = (e->population > 0 ? e->avgHappiness : 70) + e->rating * 0.3f - e->taxRate * 80;
 
-    if (free > 0 && hour >= 7 && hour <= 21 && appeal > 40) {
-        int arrivals = 1 + (appeal > 70 ? RandInt(0, 2) : 0) + (free > 20 ? 1 : 0);
+    /* newcomers only come to a town people actually enjoy living in */
+    float appeal =
+        (e->population > 0 ? e->avgHappiness : 70) + (e->rating - 50) * 0.3f - e->taxRate * 80 + 8;
+
+    bool workAvailable = jobless < 3 + adults / 10;
+
+    if (free > 0 && hour >= 7 && hour <= 21 && appeal > 55 && e->money >= 0 && workAvailable) {
+        int arrivals = 1 + (appeal > 72 ? RandInt(0, 2) : 0) + (free > 20 && appeal > 65 ? 1 : 0);
 
         for (int a = 0; a < arrivals && free > 0; a++) {
             /* pick a home with room */
@@ -444,7 +473,7 @@ void EconomyNewDay(void) {
             continue;
         }
 
-        upkeep += DEFS[b->def].upkeep * 3.0f;
+        upkeep += DEFS[b->def].upkeep * 6.0f;
         b->revenueToday = 0;
         b->visitsToday = 0;
     }
@@ -617,4 +646,6 @@ void EconomyUpdate(float dtMin) {
             }
         }
     }
+
+    RequestsUpdate(dtMin);
 }

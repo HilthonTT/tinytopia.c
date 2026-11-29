@@ -9,7 +9,7 @@
 #include "game.h"
 
 #define SAVE_MAGIC   0x504F5454u /* "TTOP" */
-#define SAVE_VERSION 1
+#define SAVE_VERSION 2           /* 2: town requests */
 
 static void WStr(FILE* f, const char* s) {
     int n = (int)strlen(s);
@@ -78,6 +78,7 @@ bool SaveGame(const char* path) {
     fwrite(G.pets, sizeof(G.pets), 1, f);
     fwrite(&G.logCount, 4, 1, f);
     fwrite(G.log, sizeof(G.log), 1, f);
+    fwrite(&G.town, sizeof(G.town), 1, f);
     bool ok = !ferror(f);
 
     if (fclose(f) != 0) {
@@ -190,6 +191,14 @@ static void SanitizeLoaded(void) {
     if (G.logCount < 0 || G.logCount > MAX_LOG) {
         G.logCount = 0;
     }
+
+    if (G.town.type < REQ_NONE || G.town.type >= REQ_TYPE_COUNT || G.town.param < 0 ||
+        G.town.param >= NEED_COUNT + 6 || G.town.askerIdx >= MAX_CITIZENS) {
+        RequestsReset();
+    }
+
+    G.town.asker[sizeof G.town.asker - 1] = 0;
+    G.town.text[sizeof G.town.text - 1] = 0;
 
     for (int i = 0; i < MAX_LOG; i++) {
         Terminate(G.log[i], sizeof(G.log[i]));
@@ -361,7 +370,7 @@ bool LoadGame(const char* path) {
     unsigned magic = 0, ver = 0;
 
     if (fread(&magic, 4, 1, f) != 1 || fread(&ver, 4, 1, f) != 1 || magic != SAVE_MAGIC ||
-        ver != SAVE_VERSION) {
+        ver < 1 || ver > SAVE_VERSION) {
         fclose(f);
         return false;
     }
@@ -498,6 +507,11 @@ bool LoadGame(const char* path) {
 
     if (fread(&G.logCount, 4, 1, f) != 1 || fread(G.log, sizeof(G.log), 1, f) != 1) {
         G.logCount = 0;
+    }
+
+    /* version 1 saves have no requests: start fresh (GameNew reset them) */
+    if (ver >= 2 && fread(&G.town, sizeof(G.town), 1, f) != 1) {
+        RequestsReset();
     }
 
     fclose(f);

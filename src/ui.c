@@ -697,11 +697,18 @@ static void TopBar(void) {
     /* stat groups share the space between the name and the speed buttons */
     float net = G.eco.incomeYesterday - G.eco.expensesYesterday;
     int freeHomes = G.eco.housingTotal - G.eco.population;
-    char money[32], netStr[40], popStr[16], homes[32], happy[16], rating[24], clock[16], day[32];
+    char money[32], netStr[40], popStr[16], homes[48], happy[16], rating[24], clock[16], day[32];
     snprintf(money, sizeof money, "%s", FmtMoney(G.eco.money));
     snprintf(netStr, sizeof netStr, "%s%s/day", net >= 0 ? "+" : "", FmtMoney(net));
     snprintf(popStr, sizeof popStr, "%d", G.eco.population);
-    snprintf(homes, sizeof homes, "%d free homes", freeHomes > 0 ? freeHomes : 0);
+
+    if (G.town.jobless > 0) {
+        snprintf(homes, sizeof homes, "%d homes, %d jobless", freeHomes > 0 ? freeHomes : 0,
+                 G.town.jobless);
+    } else {
+        snprintf(homes, sizeof homes, "%d free homes", freeHomes > 0 ? freeHomes : 0);
+    }
+
     snprintf(happy, sizeof happy, "%d%%", (int)G.eco.avgHappiness);
     snprintf(rating, sizeof rating, "Rating %d", (int)G.eco.rating);
     snprintf(clock, sizeof clock, "%02d:%02d", (int)(G.eco.minuteOfDay / 60),
@@ -1412,6 +1419,13 @@ static void Notes(void) {
         float a = Clamp01(n->timer);
         char line[sizeof n->text];
         float maxW = fminf(560, GetScreenWidth() * 0.42f);
+
+        if (G.town.type != REQ_NONE) {
+            /* stay clear of the request card in the top centre */
+            maxW = fminf(maxW,
+                         GetScreenWidth() / 2.0f - fminf(430, GetScreenWidth() * 0.34f) / 2 - 24);
+        }
+
         FitText(line, sizeof line, n->text, 15, maxW - 66);
         float w = TextW(line, 15) + 66;
         Rectangle r = {10 - (1 - Clamp01((8 - n->timer) * 4)) * 60, y, w, 40};
@@ -1488,6 +1502,89 @@ static void InkLabelValue(const char* label, const char* value, float x, float y
     float lw = TextW(label, 15);
     DrawTextEx(UiFontNarrow(), label, (Vector2){x, y}, 15, 1, INK_SOFT);
     InkText(value, x + lw + 8, y, 15, valueColor, w - lw - 8);
+}
+
+/* The current town request, top centre under the bar. */
+static float s_requestBottom; /* bottom edge of the card this frame (0 = none) */
+
+static void RequestCard(void) {
+    Town* t = &G.town;
+    s_requestBottom = 0;
+    t->flash = fmaxf(0, t->flash - GetFrameTime());
+
+    if (t->type == REQ_NONE && t->flash <= 0) {
+        return;
+    }
+
+    float w = fminf(430, GetScreenWidth() * 0.34f), x = GetScreenWidth() / 2.0f - w / 2;
+    float y = TOPBAR_H + 12;
+
+    if (t->type == REQ_NONE) {
+        /* short banner after a request ends */
+        const char* msg = t->lastWon ? "Request complete!" : "Request missed...";
+        Rectangle r = {x + w / 2 - 130, y, 260, 40};
+        float a = Clamp01(t->flash);
+        DrawRectangleRounded(r, 0.5f, 8, Fade((Color){20, 24, 38, 230}, a));
+        DrawRectangleRoundedLinesEx(r, 0.5f, 8, 2, Fade(t->lastWon ? COL_GOLD : COL_BAD, a));
+        float tw = TextBoldW(msg, 22);
+        TextBold(msg, r.x + r.width / 2 - tw / 2, r.y + 8, 22,
+                 Fade(t->lastWon ? COL_GOLD : COL_BAD, a));
+        s_requestBottom = r.y + r.height;
+        return;
+    }
+
+    Rectangle r = {x, y, w, 112};
+    Parchment(r);
+
+    /* header: who asks and what for */
+    Texture2D e = EmoteTex(EMO_IDEA);
+    DrawTextureEx(e, (Vector2){r.x + 12, r.y + 10}, 0, 30.0f / (e.height ? e.height : 30), WHITE);
+    char head[64];
+    FitText(head, sizeof head, RequestTitle(), 20, w - 170);
+    DrawTextEx(UiFont(), head, (Vector2){r.x + 50, r.y + 12}, 20, 1, INK);
+    const char* rw = TextFormat("+%s", FmtMoney(t->reward * (1.0f + 0.25f * fminf(t->streak, 4))));
+    float rwW = TextW(rw, 18);
+    DrawTextEx(UiFont(), rw, (Vector2){r.x + w - rwW - 22, r.y + 13}, 18, 1, INK_OK);
+
+    char quote[128];
+    snprintf(quote, sizeof quote, "\"%s\"", t->text);
+    InkText(quote, r.x + 16, r.y + 44, 15, INK, w - 32);
+    InkText(TextFormat("- %s%s", t->asker,
+                       t->streak > 0 ? TextFormat("    Streak x%d", t->streak + 1) : ""),
+            r.x + 16, r.y + 62, 14, INK_SOFT, w - 32);
+
+    /* progress and deadline */
+    int prog = RequestProgress();
+    float span = (float)(t->goal - t->start);
+    float v = t->type == REQ_HAPPY ? G.eco.avgHappiness / (float)t->goal
+                                   : (span > 0 ? (prog - t->start) / span : 0);
+    const char* ptxt =
+        t->type == REQ_HAPPY
+            ? TextFormat("%d%% / %d%%", (int)G.eco.avgHappiness, t->goal)
+            : TextFormat("%d / %d", prog - t->start < 0 ? 0 : prog - t->start, t->goal - t->start);
+    float ptW = TextW(ptxt, 15);
+    Bar((Rectangle){r.x + 16, r.y + 86, w - 130 - ptW, 14}, v, "Green");
+    DrawTextEx(UiFontNarrow(), ptxt, (Vector2){r.x + w - 106 - ptW, r.y + 84}, 15, 1, INK);
+
+    int hrs = (int)ceilf(t->minutesLeft / 60);
+    bool urgent = t->minutesLeft < t->duration * 0.25f;
+    const char* left = TextFormat("%dh left", hrs);
+    float lw = TextW(left, 15);
+    Color lc = urgent && fmodf(GetTime(), 1.0f) < 0.6f ? INK_BAD : INK_SOFT;
+    DrawTextEx(UiFontNarrow(), left, (Vector2){r.x + w - lw - 22, r.y + 84}, 15, 1, lc);
+
+    if (Hover(r)) {
+        SetTooltip(TextFormat("\"%s\" Meet it before the deadline.%s", t->text,
+                              t->askerIdx >= 0 ? " Click to see who asked." : ""));
+    }
+
+    if (Clicked(r) && t->askerIdx >= 0 && G.citizens[t->askerIdx].alive) {
+        G.ui.selectedCitizen = t->askerIdx;
+        G.ui.selectedBuilding = -1;
+        CameraFocus(G.citizens[t->askerIdx].pos);
+    }
+
+    s_requestBottom = r.y + r.height;
 }
 
 static void CitizenInspector(void) {
@@ -2275,8 +2372,9 @@ static void HelpWindow(void) {
     static const char* intro =
         "Build homes and roads, then give your citizens food, fun, shops and nature. Every "
         "citizen has needs, two personality traits, friends and feelings. Happy towns attract "
-        "newcomers and tourists; miserable citizens move away. Unlock bigger attractions as you "
-        "grow!";
+        "newcomers and tourists; miserable citizens move away. Newcomers only come if there is "
+        "work, so add jobs as you add homes. Residents also ask you for things: meet a request "
+        "before its deadline for cash and a mood boost, and chain them for a streak bonus.";
     static const char* tips =
         "Tips: buildings need a road or path touching their entrance (yellow arrow). Factories "
         "pollute - keep them away from homes. Trash bins stop litter near food stalls. Fire "
@@ -2554,6 +2652,7 @@ void UiDraw(void) {
     s_inputBlocked = modal;
     TopBar();
     Notes();
+    RequestCard();
     Toolbar();
     float minimapTop = GetScreenHeight() - MINIMAP_SZ - 6.0f;
 
@@ -2607,7 +2706,8 @@ void UiDraw(void) {
     if (G.eco.speed == 0) {
         const char* p = "PAUSED";
         float w = TextBoldW(p, 24);
-        Rectangle pr = {GetScreenWidth() / 2.0f - w / 2 - 18, TOPBAR_H + 14, w + 36, 38};
+        float py = s_requestBottom > 0 ? s_requestBottom + 8 : TOPBAR_H + 14;
+        Rectangle pr = {GetScreenWidth() / 2.0f - w / 2 - 18, py, w + 36, 38};
         DrawRectangleRounded(pr, 0.5f, 8, (Color){20, 24, 38, 220});
         DrawRectangleRoundedLinesEx(pr, 0.5f, 8, 1.5f, COL_BORDER);
         TextBold(p, pr.x + 18, pr.y + 7, 24, COL_GOLD);

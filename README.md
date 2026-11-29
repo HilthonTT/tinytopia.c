@@ -31,8 +31,10 @@ bags and leave.
   income graphs.
 - **Events.** Fires (fire trucks drive to them), night-time raiders (police stop them), tourists (and aliens),
   Halloween zombies, festive winters with snow, and illness (clinics heal).
+- **Town requests.** Residents ask for what the town lacks ("We're hungry! Build another place to eat."),
+  each with a deadline. Meet them for cash, a mood boost and a streak bonus; miss them and people grumble.
 - **Progression.** Town ranks from Hamlet to Megalopolis, 9 medals with cash rewards, and buildings that
-  unlock as your population grows.
+  unlock as your population grows. Growth needs jobs as well as homes.
 - **Atmosphere.** HDR linear lighting with soft, hardware-filtered shadows from the sun and moon, contact
   shadows, wall-base ambient occlusion and specular highlights. A post-processing stack adds bloom, filmic
   (ACES) tonemapping, time-of-day colour grading (crisp noon, warm golden hour, cool night), vignette and

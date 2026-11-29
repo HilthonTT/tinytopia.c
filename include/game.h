@@ -390,6 +390,30 @@ typedef struct {
     bool autosave;
 } Settings;
 
+/* Town requests: short goals residents ask the mayor for (requests.c) */
+typedef enum {
+    REQ_NONE, REQ_NEED, REQ_HOMES, REQ_JOBS, REQ_THRILL, REQ_SERVICE, REQ_TREES, REQ_HAPPY,
+    REQ_POP, REQ_TYPE_COUNT
+} RequestType;
+
+typedef struct {
+    int type;               /* RequestType */
+    int param;              /* need, service type ... */
+    int start;              /* progress value when the request was made */
+    int goal;               /* progress value that completes it */
+    float minutesLeft;      /* game minutes until it expires */
+    float duration;
+    float reward;
+    char asker[24];
+    int askerIdx;
+    char text[96];
+    float cooldown;         /* game minutes until the next request */
+    int completed, failed, streak;
+    int jobless;            /* adults without work (refreshed hourly) */
+    float flash;            /* UI: seconds of "done!" / "failed" banner */
+    bool lastWon;
+} Town;
+
 typedef struct {
     ScreenId screen;
     Tile tiles[MAP_W][MAP_H];
@@ -403,6 +427,7 @@ typedef struct {
     char log[MAX_LOG][128];
     int logCount;
     Economy eco;
+    Town town;
     CameraRig rig;
     UiState ui;
     Settings settings;
@@ -529,6 +554,12 @@ bool     IsNight(void);
 const char *MedalName(int i);
 const char *MedalDesc(int i);
 float    DaylightFactor(void);
+
+/* requests.c */
+void     RequestsReset(void);
+void     RequestsUpdate(float dtMin);
+int      RequestProgress(void);
+const char *RequestTitle(void);
 
 /* render.c */
 void     RenderInit(void);

@@ -1330,11 +1330,14 @@ static void UpdateNeeds(Citizen* c, float dtMin) {
                       ? TileAt(G.buildings[c->home].entX, G.buildings[c->home].entZ)
                       : NULL;
         float water = t ? t->coverage[SERVICE_WATER] : 0;
-        c->needs[NEED_HYGIENE] += (3.5f + 5.0f * water) * hr;
 
-        if (c->needs[NEED_HUNGER] < 60 && c->money > 2) {
-            c->needs[NEED_HUNGER] += 9.0f * hr;
-            c->money -= 1.5f * hr;
+        /* home covers the basics only: a town without food, toilets and fun
+         * feels it (a water tower makes home showers much better) */
+        c->needs[NEED_HYGIENE] += (1.6f + 5.0f * water) * hr;
+
+        if (c->needs[NEED_HUNGER] < 40 && c->money > 2) {
+            c->needs[NEED_HUNGER] += 6.0f * hr;
+            c->money -= 2.5f * hr;
         }
 
         c->needs[NEED_SOCIAL] += (c->partner >= 0 ? 4.0f : 0.6f) * hr;
@@ -1344,7 +1347,7 @@ static void UpdateNeeds(Citizen* c, float dtMin) {
             c->needs[NEED_FUN] += 1.0f * hr;
         }
 
-        c->needs[NEED_FUN] += 2.6f * hr;
+        c->needs[NEED_FUN] += 1.0f * hr;
     }
 
     if (c->state == CS_INSIDE && c->act == ACT_WORK) {
@@ -1441,6 +1444,10 @@ static void UpdateNeeds(Citizen* c, float dtMin) {
 
     if (c->sickness > 0) {
         target -= 15;
+    }
+
+    if (G.eco.money < 0 && c->npc == 0) {
+        target -= 12; /* broke town: services cut, nobody feels safe */
     }
 
     if (c->grief > 0) {
@@ -1710,20 +1717,28 @@ void CitizensUpdate(float dtMin, float dt) {
             happy += c->happiness;
 
             /* moving out if miserable */
-            if (c->happiness < 20) {
+            if (c->happiness < 30) {
                 c->unhappyMinutes += dtMin;
             } else {
                 c->unhappyMinutes = fmaxf(0, c->unhappyMinutes - dtMin * 0.5f);
             }
 
-            if (c->unhappyMinutes > 2 * 1440 && c->act != ACT_LEAVE_TOWN &&
-                c->state != CS_WALKING) {
-                const char* why =
-                    c->home < 0 ? "no home"
-                                : (c->needs[NEED_HUNGER] < 20
-                                       ? "hunger"
-                                       : (c->needs[NEED_FUN] < 20 ? "boredom" : "general misery"));
+            if (c->unhappyMinutes > 1440 && c->act != ACT_LEAVE_TOWN && c->state != CS_WALKING) {
+                /* name the worst need so the player knows what to fix */
+                int worst = 0;
+
+                for (int n = 1; n < NEED_COUNT; n++) {
+                    if (n != NEED_ENERGY && c->needs[n] < c->needs[worst]) {
+                        worst = n;
+                    }
+                }
+
+                const char* why = c->home < 0 ? "no home"
+                                  : G.eco.money < 0
+                                      ? "the town is broke"
+                                      : TextFormat("not enough %s", NeedName((NeedType)worst));
                 Notify(TextFormat("%s is moving out (%s).", c->name, why), EMO_SAD, ORANGE, -1, i);
+                LogEvent("%s moved out (%s)", c->name, why);
                 G.eco.departures++;
                 int ex, ez;
                 int cx, cz;
