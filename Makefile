@@ -3,6 +3,7 @@
 #   make run        build and run
 #   make debug      build with debug symbols and sanitizers
 #   make clean
+#   make format     clang-format + blank lines between blocks (needs clang-format 16+)
 # raylib 5.5 is fetched into external/raylib by scripts/setup_raylib.sh
 
 TARGET     := tinytopia
@@ -12,6 +13,7 @@ RAYLIB_SRC := $(RAYLIB_DIR)/src
 RAYLIB_LIB := $(BUILD_DIR)/raylib/libraylib.a
 
 CC      ?= cc
+CLANG_FORMAT ?= clang-format
 CFLAGS  ?= -O2
 CFLAGS  += -std=c99 -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers \
            -Iinclude -I$(RAYLIB_SRC) -D_DEFAULT_SOURCE
@@ -28,7 +30,7 @@ else
     LDLIBS := -lGL -lm -lpthread -ldl -lrt -lX11
 endif
 
-.PHONY: all run debug clean distclean raylib assets
+.PHONY: all run debug clean distclean raylib assets format
 
 all: $(BUILD_DIR)/$(TARGET)$(EXE)
 
@@ -57,6 +59,11 @@ debug: all
 
 assets:
 	./scripts/import_assets.sh
+
+format:
+	$(CLANG_FORMAT) -i $(SRC)
+	python3 scripts/space_blocks.py $(SRC)
+	$(CLANG_FORMAT) -i $(SRC)
 
 clean:
 	rm -rf $(BUILD_DIR)/obj $(BUILD_DIR)/$(TARGET)$(EXE)
