@@ -79,8 +79,12 @@ static bool Clicked(Rectangle r) {
 }
 
 static void Text(const char* t, float x, float y, float size, Color c) {
-    DrawTextEx(UiFontNarrow(), t, (Vector2){x + 1, y + 1}, size, 1,
-               Fade(BLACK, 0.45f * c.a / 255.0f));
+    /* a drop shadow only helps light text; under dark ink (parchment) it looks smudged */
+    if (c.r + c.g + c.b > 3 * 110) {
+        DrawTextEx(UiFontNarrow(), t, (Vector2){x + 1, y + 1}, size, 1,
+                   Fade(BLACK, 0.45f * c.a / 255.0f));
+    }
+
     DrawTextEx(UiFontNarrow(), t, (Vector2){x, y}, size, 1, c);
 }
 
@@ -224,12 +228,6 @@ static void Parchment(Rectangle r) {
     DrawNinePatchTex(TexGet("ui/rpg/panel_beige.png"), r, 12, WHITE);
 }
 
-static void PixelPanel(Rectangle r, int tile, Color tint) {
-    Claim(r);
-    Texture2D t = TexGet(TextFormat("ui/pixel/Thick outline/tile_%04d.png", tile));
-    DrawNinePatchTex(t, r, 5, tint);
-}
-
 static bool Button(Rectangle r, const char* label, Texture2D icon, bool active, const char* tip) {
     Claim(r);
     bool hov = Hover(r);
@@ -334,49 +332,190 @@ static bool IconButtonColor(Rectangle r, Texture2D icon, bool active, const char
     return IconButtonEx(r, icon, active, tip, false);
 }
 
+/* ---- parchment-themed widgets (RPG expansion), used on the inspector panels ---- */
+
+/* Wide RPG button. `dark` picks the brown style (primary action), otherwise beige. */
+static bool ParchButton(Rectangle r, const char* label, Texture2D icon, bool dark,
+                        const char* tip) {
+    Claim(r);
+    bool hov = Hover(r);
+    bool down = hov && IsMouseButtonDown(MOUSE_BUTTON_LEFT);
+    const char* tex =
+        dark ? (down ? "ui/rpg/buttonLong_brown_pressed.png" : "ui/rpg/buttonLong_brown.png")
+             : (down ? "ui/rpg/buttonLong_beige_pressed.png" : "ui/rpg/buttonLong_beige.png");
+    /* the pressed sprite is 4px shorter: keep the bottom edge fixed */
+    Rectangle d = r;
+
+    if (down) {
+        d.y += 4;
+        d.height -= 4;
+    }
+
+    DrawNinePatchTex(TexGet(tex), d, 12, hov && !down ? (Color){255, 248, 235, 255} : WHITE);
+
+    Color tc = dark ? (Color){255, 240, 215, 255} : (Color){90, 60, 35, 255};
+    float faceH = d.height - (down ? 0 : 4);
+    float fs = fminf(18, faceH * 0.44f), iconSize = icon.id ? fminf(faceH - 16, 22) : 0;
+    float gap = icon.id ? 8 : 0;
+    char fitted[48];
+    FitText(fitted, sizeof fitted, label, fs, d.width - 20 - iconSize - gap);
+    float cw = iconSize + gap + TextW(fitted, fs);
+    float x = d.x + d.width / 2 - cw / 2;
+
+    if (icon.id) {
+        float s = iconSize / fmaxf(icon.width, icon.height);
+        DrawTextureEx(
+            icon,
+            (Vector2){x + iconSize / 2 - icon.width * s / 2, d.y + faceH / 2 - icon.height * s / 2},
+            0, s, tc);
+        x += iconSize + gap;
+    }
+
+    DrawTextEx(UiFontNarrow(), fitted, (Vector2){x, d.y + faceH / 2 - fs / 2}, fs, 1, tc);
+
+    if (hov && tip) {
+        SetTooltip(tip);
+    }
+
+    if (Clicked(r)) {
+        PlaySfx(SFX_CLICK);
+        return true;
+    }
+
+    return false;
+}
+
+/* Small square RPG button with an icon; `active` shows the brown (toggled) style. */
+static bool ParchIconButton(Rectangle r, Texture2D icon, bool active, const char* tip) {
+    Claim(r);
+    bool hov = Hover(r);
+    bool down = hov && IsMouseButtonDown(MOUSE_BUTTON_LEFT);
+    const char* tex =
+        active ? (down ? "ui/rpg/buttonSquare_brown_pressed.png" : "ui/rpg/buttonSquare_brown.png")
+               : (down ? "ui/rpg/buttonSquare_beige_pressed.png" : "ui/rpg/buttonSquare_beige.png");
+    Rectangle d = r;
+
+    if (down) {
+        d.y += 4;
+        d.height -= 4;
+    }
+
+    DrawNinePatchTex(TexGet(tex), d, 10, hov && !down ? (Color){255, 248, 235, 255} : WHITE);
+
+    if (icon.id) {
+        float faceH = d.height - (down ? 0 : 4);
+        float size = fminf(d.width, faceH) - 14;
+        float s = size / fmaxf(icon.width, icon.height);
+        Color tint = active ? (Color){255, 240, 215, 255} : (Color){100, 68, 40, 255};
+        DrawTextureEx(icon,
+                      (Vector2){d.x + d.width / 2 - icon.width * s / 2,
+                                d.y + faceH / 2 - icon.height * s / 2},
+                      0, s, tint);
+    }
+
+    if (hov && tip) {
+        SetTooltip(tip);
+    }
+
+    if (Clicked(r)) {
+        PlaySfx(SFX_CLICK);
+        return true;
+    }
+
+    return false;
+}
+
 /* RPG-pack progress bar */
+/* 3-slice drawing that scales the end caps with the destination (raylib's NPatch keeps
+ * them at source size, which breaks small or large targets). `cap` is in source pixels. */
+static void Draw3SliceH(Texture2D t, float cap, Rectangle d, Color tint) {
+    float s = d.height / t.height, cw = fminf(cap * s, d.width / 2);
+    float sw = (float)t.width, sh = (float)t.height;
+    DrawTexturePro(t, (Rectangle){0, 0, cap, sh}, (Rectangle){d.x, d.y, cw, d.height}, (Vector2){0},
+                   0, tint);
+    DrawTexturePro(t, (Rectangle){cap, 0, sw - 2 * cap, sh},
+                   (Rectangle){d.x + cw, d.y, d.width - 2 * cw, d.height}, (Vector2){0}, 0, tint);
+    DrawTexturePro(t, (Rectangle){sw - cap, 0, cap, sh},
+                   (Rectangle){d.x + d.width - cw, d.y, cw, d.height}, (Vector2){0}, 0, tint);
+}
+
+static void Draw3SliceV(Texture2D t, float cap, Rectangle d, Color tint) {
+    float s = d.width / t.width, ch = fminf(cap * s, d.height / 2);
+    float sw = (float)t.width, sh = (float)t.height;
+    DrawTexturePro(t, (Rectangle){0, 0, sw, cap}, (Rectangle){d.x, d.y, d.width, ch}, (Vector2){0},
+                   0, tint);
+    DrawTexturePro(t, (Rectangle){0, cap, sw, sh - 2 * cap},
+                   (Rectangle){d.x, d.y + ch, d.width, d.height - 2 * ch}, (Vector2){0}, 0, tint);
+    DrawTexturePro(t, (Rectangle){0, sh - cap, sw, cap},
+                   (Rectangle){d.x, d.y + d.height - ch, d.width, ch}, (Vector2){0}, 0, tint);
+}
+
+/* The Adventure pack's progress pills are vertical; rotate them once into horizontal ones. */
+static Texture2D PillTex(const char* name) {
+    static struct {
+        char name[32];
+        Texture2D tex;
+    } cache[8];
+
+    static int count;
+
+    for (int i = 0; i < count; i++) {
+        if (strcmp(cache[i].name, name) == 0) {
+            return cache[i].tex;
+        }
+    }
+
+    Texture2D t = {0};
+    Image img = LoadImage(AssetPath(TextFormat("ui/adventure/progress_%s.png", name)));
+
+    if (img.data) {
+        ImageRotateCCW(&img);
+        t = LoadTextureFromImage(img);
+        SetTextureFilter(t, TEXTURE_FILTER_BILINEAR);
+        UnloadImage(img);
+    }
+
+    if (count < 8) {
+        snprintf(cache[count].name, sizeof cache[count].name, "%s", name);
+        cache[count++].tex = t;
+    }
+
+    return t;
+}
+
+/* Rounded "pill" progress bar from UI Pack Adventure. `color` is Green, Yellow, Red or Blue. */
 static void Bar(Rectangle r, float v, const char* color) {
     v = Clamp01(v);
-    Texture2D bl = TexGet("ui/rpg/barBack_horizontalLeft.png"),
-              bm = TexGet("ui/rpg/barBack_horizontalMid.png"),
-              br = TexGet("ui/rpg/barBack_horizontalRight.png");
-    float s = r.height / (float)bm.height;
+    const char* name = strcmp(color, "Green") == 0  ? "green"
+                       : strcmp(color, "Red") == 0  ? "red"
+                       : strcmp(color, "Blue") == 0 ? "blue"
+                                                    : "white";
+    Texture2D back = PillTex("transparent"), fill = PillTex(name);
 
-    if (bm.id == 0) {
-        DrawRectangleRec(r, DARKGRAY);
-        DrawRectangle((int)r.x, (int)r.y, (int)(r.width * v), (int)r.height, GREEN);
+    /* the pack has no yellow pill: tint the white one */
+    Color tint = strcmp(name, "white") == 0 ? (Color){255, 196, 60, 255} : WHITE;
+
+    if (!back.id || !fill.id) {
+        DrawRectangleRounded(r, 1.0f, 8, Fade(BLACK, 0.3f));
+        DrawRectangleRounded((Rectangle){r.x, r.y, r.width * v, r.height}, 1.0f, 8, GREEN);
         return;
     }
 
-    float capW = bl.width * s;
-    DrawTextureEx(bl, (Vector2){r.x, r.y}, 0, s, WHITE);
-    DrawTexturePro(bm, (Rectangle){0, 0, (float)bm.width, (float)bm.height},
-                   (Rectangle){r.x + capW, r.y, r.width - 2 * capW, r.height}, (Vector2){0}, 0,
-                   WHITE);
-    DrawTextureEx(br, (Vector2){r.x + r.width - capW, r.y}, 0, s, WHITE);
+    float cap = back.height / 2.0f; /* round ends: caps are half the pill's thickness */
+    DrawRectangleRounded(r, 1.0f, 8, Fade((Color){60, 40, 25, 255}, 0.22f));
+    Draw3SliceH(back, cap, r, WHITE);
 
-    if (v <= 0.01f) {
-        return;
+    float fw = r.width * v;
+
+    if (fw < r.height) {
+        if (v <= 0.005f) {
+            return;
+        }
+
+        fw = r.height; /* a tiny value still shows as a round dot */
     }
 
-    Texture2D fl = TexGet(TextFormat("ui/rpg/bar%s_horizontalLeft.png", color));
-    Texture2D fm = TexGet(TextFormat("ui/rpg/bar%s_horizontalMid.png", color));
-    Texture2D fr = TexGet(TextFormat("ui/rpg/bar%s_horizontalRight.png", color));
-
-    if (fm.id == 0) {
-        fm = TexGet(TextFormat("ui/rpg/bar%s_horizontal%s.png", color, color));
-    }
-
-    float fw = (r.width) * v;
-    DrawTextureEx(fl, (Vector2){r.x, r.y}, 0, s, WHITE);
-
-    if (fw > 2 * capW) {
-        DrawTexturePro(fm, (Rectangle){0, 0, (float)fm.width, (float)fm.height},
-                       (Rectangle){r.x + capW, r.y, fw - 2 * capW, r.height}, (Vector2){0}, 0,
-                       WHITE);
-    }
-
-    DrawTextureEx(fr, (Vector2){r.x + fmaxf(capW, fw - capW), r.y}, 0, s, WHITE);
+    Draw3SliceH(fill, fill.height / 2.0f, (Rectangle){r.x, r.y, fw, r.height}, tint);
 }
 
 static const char* NeedBarColor(float v) {
@@ -523,6 +662,8 @@ static void TopBar(void) {
     const char* tips[4] = {"Pause (Space)", "Normal speed (1)", "Fast (2)", "Fastest (3)"};
     float speedW = 4 * btn + 3 * 4;
     float sx = rightEdge - speedW;
+    DrawRectangleRounded((Rectangle){sx - 5, btnY - 4, speedW + 10, btn + 8}, 0.35f, 6,
+                         Fade(BLACK, 0.28f));
 
     for (int i = 0; i < 4; i++) {
         if (IconButton((Rectangle){sx + i * (btn + 4), btnY, btn, btn}, Icon(icons[i]),
@@ -604,6 +745,8 @@ static void TopBar(void) {
             break; /* tiny window: drop what doesn't fit instead of overlapping */
         }
 
+        DrawLineEx((Vector2){x - gap / 2, bar.y + 14},
+                   (Vector2){x - gap / 2, bar.y + bar.height - 14}, 1, Fade(COL_BORDER, 0.22f));
         DrawStatBlock(&blocks[i], x, midY, compact);
         Rectangle hr = {x, bar.y, blocks[i].width, bar.height};
 
@@ -710,7 +853,9 @@ static bool Card(Rectangle r, Texture2D tex, const char* name, const char* sub, 
     if (sub) {
         DrawTextEx(UiFontNarrow(), sub,
                    (Vector2){r.x + r.width / 2 - TextW(sub, fs) / 2, textTop + 16}, fs, 1,
-                   active ? tc : (hov ? COL_GOLD : (Color){30, 110, 40, 255}));
+                   active ? tc
+                          : (locked ? (Color){170, 60, 50, 255}
+                                    : (hov ? COL_GOLD : (Color){30, 110, 40, 255})));
     }
 
     return Clicked(r);
@@ -1006,7 +1151,8 @@ static void Toolbar(void) {
         }
 
         if (Card(r, PreviewGet(d->preview ? d->preview : (d->variantCount ? d->variants[0] : "")),
-                 d->name, FmtMoney((float)d->cost), act, locked)) {
+                 d->name, locked ? TextFormat("%d pop", d->unlockPop) : FmtMoney((float)d->cost),
+                 act, locked)) {
             if (locked) {
                 PlaySfx(SFX_ERROR);
                 Notify(TextFormat("%s unlocks at %d citizens.", d->name, d->unlockPop),
@@ -1076,52 +1222,95 @@ static void Minimap(void) {
     int W = GetScreenWidth(), H = GetScreenHeight();
     float size = MINIMAP_SZ;
     Rectangle r = {W - size - 6, H - size - 6, size, size};
+    Vector2 c = {r.x + size / 2, r.y + size / 2};
+    float mapR = size / 2 * 0.86f; /* radius of the map disc inside the ring */
     s_minimapTimer -= GetFrameTime();
 
     if (s_minimapTimer <= 0) {
         BeginTextureMode(s_minimap);
         ClearBackground(BLANK);
 
+        /* only the tiles inside the round frame; the ring hides the stepped edge */
+        float half = MAP_W / 2.0f;
+
         for (int x = 0; x < MAP_W; x++) {
             for (int z = 0; z < MAP_H; z++) {
-                DrawRectangle(x * 3, z * 3, 3, 3, MiniColor(x, z));
+                float dx = x + 0.5f - half, dz = z + 0.5f - half;
+
+                if (dx * dx + dz * dz <= (half + 0.5f) * (half + 0.5f)) {
+                    DrawRectangle(x * 3, z * 3, 3, 3, MiniColor(x, z));
+                }
             }
         }
 
         for (int i = 0; i < MAX_CITIZENS; i++) {
-            Citizen* c = &G.citizens[i];
+            Citizen* z = &G.citizens[i];
 
-            if (!c->alive || c->state == CS_HOME || c->state == CS_INSIDE) {
+            if (!z->alive || z->state == CS_HOME || z->state == CS_INSIDE) {
                 continue;
             }
 
-            DrawRectangle((int)(c->pos.x * 3) - 1, (int)(c->pos.z * 3) - 1, 2, 2,
-                          c->npc == 1 ? RED : WHITE);
+            DrawRectangle((int)(z->pos.x * 3) - 1, (int)(z->pos.z * 3) - 1, 2, 2,
+                          z->npc == 1 ? RED : WHITE);
         }
 
         EndTextureMode();
         s_minimapTimer = 0.5f;
     }
 
-    Panel(r);
-    Rectangle inner = {r.x + 12, r.y + 12, r.width - 24, r.height - 24};
+    Claim(r);
+    DrawCircleV((Vector2){c.x + 3, c.y + 5}, size / 2 - 2, Fade(BLACK, 0.3f));
+    DrawCircleV(c, mapR + 2, (Color){60, 140, 210, 255}); /* sea behind the disc */
+    Rectangle inner = {c.x - mapR, c.y - mapR, 2 * mapR, 2 * mapR};
     DrawTexturePro(
         s_minimap.texture,
         (Rectangle){0, 0, (float)s_minimap.texture.width, -(float)s_minimap.texture.height}, inner,
         (Vector2){0}, 0, WHITE);
-    /* camera marker */
+
+    /* camera: view circle plus a heading arrow */
     float sx = inner.width / MAP_W, sz = inner.height / MAP_H;
     Vector2 cp = {inner.x + G.rig.target.x * sx, inner.y + G.rig.target.z * sz};
     DrawCircleLinesV(cp, G.rig.dist * sx * 0.8f, Fade(WHITE, 0.9f));
-    float yr = G.rig.yaw * DEG2RAD;
-    DrawLineEx(cp, (Vector2){cp.x - sinf(yr) * 12, cp.y - cosf(yr) * 12}, 2, YELLOW);
+    Texture2D arrow = TexGet("ui/adventure/minimap_arrow_a.png");
 
-    /* compass (pixel tiles N/E/S/W) */
-    Texture2D N = TexGet("ui/pixel/Thick outline/tile_0123.png");
-    DrawTextureEx(N, (Vector2){inner.x + inner.width / 2 - 8, r.y - 6}, 0, 1.0f, WHITE);
+    if (arrow.id) {
+        float as = 18;
+        DrawTexturePro(arrow, (Rectangle){0, 0, (float)arrow.width, (float)arrow.height},
+                       (Rectangle){cp.x, cp.y, as, as}, (Vector2){as / 2, as / 2}, -G.rig.yaw,
+                       WHITE);
+    } else {
+        float yr = G.rig.yaw * DEG2RAD;
+        DrawLineEx(cp, (Vector2){cp.x - sinf(yr) * 12, cp.y - cosf(yr) * 12}, 2, YELLOW);
+    }
 
-    if (Hover(inner) && IsMouseButtonDown(MOUSE_BUTTON_LEFT)) {
-        Vector2 m = Mouse();
+    /* wooden ring frame with N/E/S/W letters on it */
+    Texture2D ring = TexGet("ui/adventure/minimap_ring_brown.png");
+
+    if (ring.id) {
+        DrawTexturePro(ring, (Rectangle){0, 0, (float)ring.width, (float)ring.height}, r,
+                       (Vector2){0}, 0, WHITE);
+    } else {
+        DrawRing(c, mapR, size / 2, 0, 360, 48, (Color){150, 100, 50, 255});
+    }
+
+    const char* dirs[4] = {"n", "e", "s", "w"};
+    Vector2 off[4] = {{0, -1}, {1, 0}, {0, 1}, {-1, 0}};
+    float ringR = size / 2 * 0.90f, ls = 20;
+
+    for (int i = 0; i < 4; i++) {
+        Texture2D t = TexGet(TextFormat("ui/adventure/minimap_compass_toon_%s.png", dirs[i]));
+
+        if (t.id) {
+            DrawTexturePro(t, (Rectangle){0, 0, (float)t.width, (float)t.height},
+                           (Rectangle){c.x + off[i].x * ringR - ls / 2,
+                                       c.y + off[i].y * ringR - ls / 2, ls, ls},
+                           (Vector2){0}, 0, WHITE);
+        }
+    }
+
+    Vector2 m = Mouse();
+
+    if (Hover(r) && CheckCollisionPointCircle(m, c, mapR) && IsMouseButtonDown(MOUSE_BUTTON_LEFT)) {
         G.rig.target.x = (m.x - inner.x) / sx;
         G.rig.target.z = (m.y - inner.y) / sz;
         s_clickConsumed = true;
@@ -1142,31 +1331,44 @@ static void FocusTownHall(void) {
 /* ------------------------------------------------------------------ */
 static void CameraPad(void) {
     int H = GetScreenHeight();
-    float padSize = 96, btn = 36, gap = 4;
+    float btn = 34, gap = 4, padSize = 3 * btn + 2 * gap;
     float x = 16, y = H - TOOLBAR_H - 6 - 12 - padSize;
-    Texture2D dpad = TexGet("ui/mobile/dpad.png");
-    float s = padSize / (dpad.width ? dpad.width : padSize);
-    Rectangle dr = {x, y, padSize, padSize};
-    Claim(dr);
-    bool hov = Hover(dr);
-    DrawCircleV((Vector2){dr.x + padSize / 2, dr.y + padSize / 2}, padSize / 2 + 4,
-                Fade((Color){20, 24, 38, 255}, hov ? 0.55f : 0.4f));
-    DrawTextureEx(dpad, (Vector2){dr.x, dr.y}, 0, s, Fade(WHITE, hov ? 1.0f : 0.85f));
 
-    if (hov && IsMouseButtonDown(MOUSE_BUTTON_LEFT)) {
-        Vector2 m = Mouse();
-        float cx = dr.x + dr.width / 2, cy = dr.y + dr.height / 2;
-        float dx = (m.x - cx) / (dr.width / 2), dy = (m.y - cy) / (dr.height / 2);
+    /* subtle round backdrop that groups the arrow cross */
+    DrawCircleV((Vector2){x + padSize / 2, y + padSize / 2}, padSize / 2 + 8,
+                Fade((Color){20, 24, 38, 255}, 0.35f));
+
+    /* arrow cross: hold a button to pan the camera */
+    struct {
+        const char* icon;
+        int col, row;
+        float dx, dy;
+    } arrows[4] = {
+        {"arrowUp", 1, 0, 0, -1},
+        {"arrowLeft", 0, 1, -1, 0},
+        {"arrowRight", 2, 1, 1, 0},
+        {"arrowDown", 1, 2, 0, 1},
+    };
+
+    float dx = 0, dy = 0;
+
+    for (int i = 0; i < 4; i++) {
+        Rectangle r = {x + arrows[i].col * (btn + gap), y + arrows[i].row * (btn + gap), btn, btn};
+        IconButton(r, Icon(arrows[i].icon), false, "Hold to pan (WASD / arrows)");
+
+        if (Hover(r) && IsMouseButtonDown(MOUSE_BUTTON_LEFT)) {
+            dx += arrows[i].dx;
+            dy += arrows[i].dy;
+            s_clickConsumed = true;
+        }
+    }
+
+    if (dx != 0 || dy != 0) {
         float yr = G.rig.yaw * DEG2RAD;
         Vector3 fwd = {-sinf(yr), 0, -cosf(yr)}, right = {cosf(yr), 0, -sinf(yr)};
         float sp = G.rig.dist * GetFrameTime() * 1.2f;
         G.rig.target = Vector3Add(G.rig.target, Vector3Scale(right, dx * sp));
         G.rig.target = Vector3Add(G.rig.target, Vector3Scale(fwd, -dy * sp));
-        s_clickConsumed = true;
-    }
-
-    if (hov) {
-        SetTooltip("Hold to pan the camera (WASD / arrows)");
     }
 
     /* 2x2 grid of camera buttons, vertically centred on the pad */
@@ -1214,13 +1416,16 @@ static void Notes(void) {
         float w = TextW(line, 15) + 66;
         Rectangle r = {10 - (1 - Clamp01((8 - n->timer) * 4)) * 60, y, w, 40};
         Claim(r);
-        PixelPanel(r, 10, Fade(WHITE, a));
-        DrawRectangle((int)r.x + 5, (int)r.y + 5, 4, 30, Fade(n->color, a));
+        DrawRectangleRounded((Rectangle){r.x + 2, r.y + 4, r.width, r.height}, 0.2f, 6,
+                             Fade(BLACK, 0.25f * a));
+        DrawNinePatchTex(TexGet("ui/rpg/panel_beigeLight.png"), r, 12, Fade(WHITE, a));
+        DrawRectangleRounded((Rectangle){r.x + 6, r.y + 7, 5, r.height - 14}, 1.0f, 4,
+                             Fade(n->color, a));
         Texture2D e = EmoteTex((Emote)n->icon);
         float es = 28.0f / (e.height ? e.height : 28);
-        DrawTextureEx(e, (Vector2){r.x + 14, r.y + 6}, 0, es, Fade(WHITE, a));
-        DrawTextEx(UiFontNarrow(), line, (Vector2){r.x + 50, r.y + 12}, 15, 1,
-                   Fade((Color){70, 45, 25, 255}, a));
+        DrawTextureEx(e, (Vector2){r.x + 16, r.y + 6}, 0, es, Fade(WHITE, a));
+        DrawTextEx(UiFontNarrow(), line, (Vector2){r.x + 52, r.y + 12}, 15, 1,
+                   Fade((Color){80, 55, 35, 255}, a));
         if (Hover(r) && strcmp(line, n->text) != 0) {
             SetTooltip(n->text);
         }
@@ -1308,15 +1513,15 @@ static void CitizenInspector(void) {
     FitText(name, sizeof name, c->name, 20, r.x + r.width - 96 - nameX);
     DrawTextEx(UiFont(), name, (Vector2){nameX, y + 2}, 20, 1, INK);
 
-    if (IconButton((Rectangle){r.x + r.width - 46, r.y + 12, 32, 32}, Icon("cross"), false,
-                   "Close")) {
+    if (ParchIconButton((Rectangle){r.x + r.width - 48, r.y + 12, 34, 36}, Icon("cross"), false,
+                        "Close")) {
         G.ui.selectedCitizen = -1;
         s_followCitizen = false;
         return;
     }
 
-    if (IconButton((Rectangle){r.x + r.width - 82, r.y + 12, 32, 32}, Icon("target"),
-                   s_followCitizen, "Follow with camera")) {
+    if (ParchIconButton((Rectangle){r.x + r.width - 88, r.y + 12, 34, 36}, Icon("target"),
+                        s_followCitizen, "Follow with camera")) {
         s_followCitizen = !s_followCitizen;
     }
 
@@ -1462,7 +1667,7 @@ static void CitizenInspector(void) {
         float textW = w - 56;
         float th = TextWrapHeight(q, textW, 15);
         Rectangle tb = {r.x + 12, y, r.width - 24, fmaxf(44, th + 18)};
-        PixelPanel(tb, 7, WHITE);
+        DrawNinePatchTex(TexGet("ui/rpg/panelInset_beige.png"), tb, 14, WHITE);
         Texture2D em = EmoteTex(c->emote != EMO_NONE ? c->emote : EMO_IDEA);
         float es = 28.0f / (em.height ? em.height : 28);
         DrawTextureEx(em, (Vector2){tb.x + 8, tb.y + tb.height / 2 - 14}, 0, es, WHITE);
@@ -1519,8 +1724,8 @@ static void BuildingInspector(void) {
         InkText(d->name, hx, y + 34, 15, INK_SOFT, hw);
     }
 
-    if (IconButton((Rectangle){r.x + r.width - 46, r.y + 12, 32, 32}, Icon("cross"), false,
-                   "Close")) {
+    if (ParchIconButton((Rectangle){r.x + r.width - 48, r.y + 12, 34, 36}, Icon("cross"), false,
+                        "Close")) {
         G.ui.selectedBuilding = -1;
         return;
     }
@@ -1647,26 +1852,57 @@ static void BuildingInspector(void) {
     float bw = (w - 10) / 2;
 
     if (strcmp(d->id, "townhall") != 0 &&
-        Button((Rectangle){x, y, bw, 40}, "Demolish", Icon("trashcan"), false,
-               "Remove this building (40% refund)")) {
+        ParchButton((Rectangle){x, y, bw, 42}, "Demolish", Icon("trashcan"), false,
+                    "Remove this building (40% refund)")) {
         RemoveBuilding(bi, true);
         PlaySfx(SFX_DEMOLISH);
         G.ui.selectedBuilding = -1;
         return;
     }
 
-    if (Button((Rectangle){x + bw + 10, y, bw, 40}, "Focus", Icon("zoom"), false,
-               "Move camera here")) {
+    if (ParchButton((Rectangle){x + bw + 10, y, bw, 42}, "Focus", Icon("zoom"), true,
+                    "Move camera here")) {
         CameraFocus(BuildingCenter(b));
     }
 
-    y += 40;
+    y += 42;
     lastH = y + 18 - r.y;
 }
 
 /* ------------------------------------------------------------------ */
 /* Windows                                                              */
 /* ------------------------------------------------------------------ */
+/* Red "X" button from UI Pack Adventure (falls back to the icon button). */
+static bool WindowCloseButton(Rectangle r) {
+    Texture2D t = TexGet("ui/adventure/button_red_close.png");
+
+    if (!t.id) {
+        return IconButton(r, Icon("cross"), false, "Close (Esc)");
+    }
+
+    Claim(r);
+    bool hov = Hover(r);
+    Rectangle d = r;
+
+    if (hov && IsMouseButtonDown(MOUSE_BUTTON_LEFT)) {
+        d.y += 2;
+    }
+
+    DrawTexturePro(t, (Rectangle){0, 0, (float)t.width, (float)t.height}, d, (Vector2){0}, 0,
+                   hov ? (Color){255, 225, 215, 255} : WHITE);
+
+    if (hov) {
+        SetTooltip("Close (Esc)");
+    }
+
+    if (Clicked(r)) {
+        PlaySfx(SFX_CLICK);
+        return true;
+    }
+
+    return false;
+}
+
 /* Centred modal window with a ribbon title. Content should start at r.y + WIN_TOP. */
 #define WIN_TOP 44
 
@@ -1681,20 +1917,23 @@ static Rectangle WindowFrame(const char* title, float w, float h) {
                          (Color){24, 30, 50, 255});
     Panel(r);
 
-    /* title tab straddling the top edge */
-    float fs = 20, th = 38;
+    /* hanging banner title (UI Pack Adventure); only the middle stretches */
+    Texture2D banner = TexGet("ui/adventure/banner_hanging.png");
+    float fs = 20, bh = 64;
     float tw = TextBoldW(title, fs);
-    Rectangle tab = {roundf(r.x + r.width / 2 - (tw + 48) / 2), r.y - th / 2, tw + 48, th};
-    DrawRectangleRounded((Rectangle){tab.x + 2, tab.y + 4, tab.width, tab.height}, 0.45f, 8,
-                         Fade(BLACK, 0.35f));
-    DrawRectangleRounded(tab, 0.45f, 8, (Color){178, 64, 54, 255});
-    DrawRectangleRounded((Rectangle){tab.x + 3, tab.y + 3, tab.width - 6, tab.height / 2 - 3},
-                         0.45f, 8, Fade(WHITE, 0.10f));
-    DrawRectangleRoundedLinesEx(tab, 0.45f, 8, 2.0f, COL_BORDER);
-    TextBold(title, tab.x + tab.width / 2 - tw / 2, tab.y + th / 2 - fs / 2 - 1, fs, WHITE);
+    float bw = fmaxf(tw + 110, 220);
+    Rectangle br = {roundf(r.x + r.width / 2 - bw / 2), r.y - bh / 2 - 4, bw, bh};
 
-    if (IconButton((Rectangle){r.x + r.width - 50, r.y + 14, 34, 34}, Icon("cross"), false,
-                   "Close (Esc)")) {
+    if (banner.id) {
+        Draw3SliceH(banner, 96, br, WHITE);
+    } else {
+        DrawRectangleRounded(br, 0.4f, 8, (Color){178, 64, 54, 255});
+    }
+
+    /* the ribbon's text band sits a little above its vertical centre */
+    TextBold(title, br.x + br.width / 2 - tw / 2, br.y + bh * 0.47f - fs / 2, fs, WHITE);
+
+    if (WindowCloseButton((Rectangle){r.x + r.width - 70, r.y + 16, 54, 28})) {
         s_window = W_NONE;
         PlaySfx(SFX_CLOSE);
     }
@@ -1871,7 +2110,9 @@ static void StatsWindow(void) {
 
 static void CitizensWindow(void) {
     Rectangle r = WindowFrame("Citizens", 720, 560);
-    float x = r.x + 28, w = r.width - 56;
+
+    /* leave a gutter on the right for the scrollbar */
+    float x = r.x + 28, w = r.width - 56 - 24;
     Text("Unhappiest first. Click a row to inspect.", x, r.y + 22, 14, COL_DIM);
 
     /* column layout: flag+mood | name | age | activity | mood % | wallet */
@@ -1919,7 +2160,29 @@ static void CitizensWindow(void) {
         rows = 1;
     }
 
-    s_citizenScroll = Clamp(s_citizenScroll, 0, (float)(n > rows ? n - rows : 0));
+    float maxScroll = (float)(n > rows ? n - rows : 0);
+
+    /* scrollbar: drag or click the track to jump */
+    if (n > rows) {
+        Rectangle track = {x + w + 14, list.y, 16, rows * rowH};
+        Texture2D tt = TexGet("ui/adventure/scrollbar_grey.png");
+        Texture2D th = TexGet("ui/adventure/scrollbar_brown.png");
+        Draw3SliceV(tt, tt.width / 2.0f, track, Fade(WHITE, 0.45f));
+        float thumbH = fmaxf(32, track.height * rows / (float)n);
+        float thumbY =
+            track.y + (track.height - thumbH) * (maxScroll > 0 ? s_citizenScroll / maxScroll : 0);
+        Draw3SliceV(th, th.width / 2.0f, (Rectangle){track.x, thumbY, track.width, thumbH}, WHITE);
+        Rectangle hit = {track.x - 6, track.y, track.width + 12, track.height};
+        Claim(hit);
+
+        if (Hover(hit) && IsMouseButtonDown(MOUSE_BUTTON_LEFT)) {
+            float t = (Mouse().y - track.y - thumbH / 2) / (track.height - thumbH);
+            s_citizenScroll = Clamp01(t) * maxScroll;
+            s_clickConsumed = true;
+        }
+    }
+
+    s_citizenScroll = Clamp(s_citizenScroll, 0, maxScroll);
     int start = (int)s_citizenScroll;
 
     for (int k = start; k < n && k < start + rows; k++) {
@@ -1973,7 +2236,7 @@ static void CitizensWindow(void) {
     } else if (n > rows) {
         const char* info =
             TextFormat("%d-%d of %d  (scroll)", start + 1, start + rows < n ? start + rows : n, n);
-        Text(info, r.x + r.width - 64 - TextW(info, 13), r.y + 22, 13, COL_DIM);
+        Text(info, r.x + r.width - 84 - TextW(info, 13), r.y + 22, 13, COL_DIM);
     }
 }
 
@@ -2057,6 +2320,27 @@ static void HelpWindow(void) {
     TextWrap(tips, (Rectangle){x, y, w, r.y + r.height - y}, 15, COL_DIM);
 }
 
+/* Menu row with a checkbox (UI Pack Adventure) on the right showing its state. */
+static bool ToggleButton(Rectangle r, const char* label, Texture2D icon, bool on, const char* tip) {
+    bool clicked = Button((Rectangle){r.x, r.y, r.width - 48, r.height}, label, icon, false, tip);
+    Rectangle box = {r.x + r.width - 40, r.y + r.height / 2 - 18, 36, 36};
+    Texture2D t = TexGet(on ? "ui/adventure/checkbox_beige_checked.png"
+                            : "ui/adventure/checkbox_beige_empty.png");
+    Claim(box);
+
+    if (t.id) {
+        DrawTexturePro(t, (Rectangle){0, 0, (float)t.width, (float)t.height}, box, (Vector2){0}, 0,
+                       Hover(box) ? (Color){255, 240, 220, 255} : WHITE);
+    }
+
+    if (Clicked(box)) {
+        PlaySfx(SFX_CLICK);
+        clicked = true;
+    }
+
+    return clicked;
+}
+
 static void MenuWindow(void) {
     Rectangle r = WindowFrame("Menu", 400, WIN_TOP + 16 + 8 * 52 + 14);
     float x = r.x + 44, y = r.y + WIN_TOP + 16, w = r.width - 88, bh = 44, step = 52;
@@ -2091,22 +2375,23 @@ static void MenuWindow(void) {
 
     y += step;
 
-    if (Button((Rectangle){x, y, w, bh}, G.settings.shadows ? "Shadows: on" : "Shadows: off",
-               Icon("contrast"), G.settings.shadows, "Toggle shadows (F2)")) {
+    if (ToggleButton((Rectangle){x, y, w, bh}, "Shadows", Icon("contrast"), G.settings.shadows,
+                     "Toggle shadows (F2)")) {
         G.settings.shadows = !G.settings.shadows;
     }
 
     y += step;
 
-    if (Button((Rectangle){x, y, w, bh}, G.settings.postfx ? "Effects: high" : "Effects: low",
-               Icon("star"), G.settings.postfx, "Bloom, filmic tonemapping, anti-aliasing (F3)")) {
+    if (ToggleButton((Rectangle){x, y, w, bh}, "Effects", Icon("star"), G.settings.postfx,
+                     "Bloom, filmic tonemapping, anti-aliasing (F3)")) {
         G.settings.postfx = !G.settings.postfx;
     }
 
     y += step;
 
-    if (Button((Rectangle){x, y, w, bh}, G.settings.sfxVol > 0 ? "Sound: on" : "Sound: off",
-               Icon(G.settings.sfxVol > 0 ? "audioOn" : "audioOff"), G.settings.sfxVol > 0, NULL)) {
+    if (ToggleButton((Rectangle){x, y, w, bh}, "Sound",
+                     Icon(G.settings.sfxVol > 0 ? "audioOn" : "audioOff"), G.settings.sfxVol > 0,
+                     NULL)) {
         G.settings.sfxVol = G.settings.sfxVol > 0 ? 0 : 0.7f;
     }
 
@@ -2329,7 +2614,7 @@ void UiDraw(void) {
     }
 
     if (G.settings.showFps) {
-        float py = GetScreenHeight() - TOOLBAR_H - 6 - 12 - 96 - 26.0f;
+        float py = GetScreenHeight() - TOOLBAR_H - 6 - 12 - 110 - 30.0f;
         Text(TextFormat("%d fps", GetFPS()), 18, py, 14, COL_DIM);
     }
 

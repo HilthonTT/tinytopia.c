@@ -27,18 +27,19 @@ All art and audio is by [Kenney](https://www.kenney.nl) (CC0). Every pack that w
 | Platformer Kit | `models/platformer` | obstacle playground, 3D coin / heart / star effects, hedges, flowers, fences |
 | Skyboxes | `skyboxes` | day, morning, night panoramas, space (title screen), alien (Halloween nights) |
 | UI Pack | `ui/uipack`, `fonts`, `audio/uipack` | buttons, sliders, arrows, text input, Kenney Future fonts, click sounds |
-| UI Pack RPG Expansion | `ui/rpg` | parchment inspector panels, need bars |
-| UI Pack Pixel Adventure | `ui/pixel` | notification toasts, window title ribbons, compass, warning icons |
+| UI Pack RPG Expansion | `ui/rpg` | parchment inspector panels and notifications, inspector buttons, need bars |
+| UI Pack Adventure | `ui/adventure` | window title banners, close buttons, round minimap ring, compass letters and heading arrow, need and rating bars, scrollbar, menu checkboxes |
+| UI Pack Pixel Adventure | `ui/pixel` | warning icons over buildings that need attention |
 | Fantasy UI Borders | `ui/borders` | ornate frames for the HUD, toolbar, minimap and windows |
-| Game Icons | `ui/icons` | toolbar, speed controls, window buttons |
+| Game Icons | `ui/icons` | toolbar, speed controls, window buttons, camera pad arrows |
 | Emotes Pack | `ui/emotes` | citizen feelings above their heads, mood faces |
 | Cursor Pack | `ui/cursors` | per-tool mouse cursors (hammer, pencil, axe, shovel, hand) |
 | Medals | `ui/medals` | 9 achievement medals |
 | Ranks Pack | `ui/ranks` | town rank insignia |
 | Flag Pack | `ui/flags` | town flag and citizens' countries of origin |
 | Board Game Info | `ui/boardgame` | HUD stat icons, title screen badges |
-| Mobile Controls | `ui/mobile` | on-screen camera pad, money and fire icons |
-| Input Prompts | `ui/prompts` | key and mouse glyphs in the help window |
+| Mobile Controls | `ui/mobile` | camera pad buttons (rotate, zoom, recentre), money and fire icons |
+| Input Prompts | `ui/prompts` | key and mouse glyphs in the help window and build toolbar hints, Enter prompt on the title screen |
 | Interface Sounds | `audio/interface` | build, demolish, error, confirmation, alert sounds |
 | UI Audio | `audio/ui` | hover and switch sounds |
 
