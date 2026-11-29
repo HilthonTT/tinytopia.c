@@ -54,6 +54,7 @@ sudo apt install build-essential git libx11-dev libxrandr-dev libxinerama-dev li
 make            # fetches raylib 5.5 into external/, builds build/tinytopia
 make run        # build and play
 make debug      # AddressSanitizer + UBSan build
+make format CLANG_FORMAT="uvx clang-format"   # or any clang-format 16+
 ```
 
 ### Any platform (CMake)
