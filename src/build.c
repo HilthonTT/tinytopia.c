@@ -295,7 +295,8 @@ void BuildUpdate(void) {
                         if (t && t->building >= 0) {
                             Building* b = &G.buildings[t->building];
 
-                            if (strcmp(DEFS[b->def].id, "townhall") == 0 && x0 != x1) {
+                            if (strcmp(DEFS[b->def].id, "townhall") == 0 &&
+                                (x0 != x1 || z0 != z1)) {
                                 continue;
                             }
                         }

@@ -10,6 +10,34 @@
 
 Game G;
 
+static void ClearArea(int x, int z, int w, int h);
+
+/* starter buildings: clear any generated trees/rocks in the footprint first so
+ * the placement doesn't fail (or overlap) */
+static int PlaceStarter(const char* id, int x, int z, int rot) {
+    int def = DefFind(id);
+
+    if (def < 0) {
+        return -1;
+    }
+
+    int w, h;
+    FootprintSize(def, rot, &w, &h);
+
+    for (int i = 0; i < w; i++) {
+        for (int k = 0; k < h; k++) {
+            int b = BuildingAt(x + i, z + k);
+
+            if (b >= 0 && DEFS[G.buildings[b].def].kind != KIND_DECOR) {
+                return -1;
+            }
+        }
+    }
+
+    ClearArea(x, z, w, h);
+    return PlaceBuilding(def, x, z, rot, true);
+}
+
 void GameNew(const char* townName, const char* flag, unsigned seed) {
     Settings keep = G.settings;
     char titleName[32];
@@ -24,6 +52,7 @@ void GameNew(const char* townName, const char* flag, unsigned seed) {
     memset(G.notes, 0, sizeof(G.notes));
     G.logCount = 0;
     G.buildingCount = 0;
+    CitizensResetClock();
     G.settings = keep;
     memcpy(G.titleName, titleName, sizeof titleName);
     memset(&G.ui, 0, sizeof(G.ui));
@@ -41,20 +70,22 @@ void GameNew(const char* townName, const char* flag, unsigned seed) {
     SeedRand(seed ^ 0xA5A5u);
 
     /* starter town */
-    PlaceBuilding(DefFind("townhall"), 27, 27, 3, true);
-    int h1 = PlaceBuilding(DefFind("house"), 21, 31, 2, true);
-    int h2 = PlaceBuilding(DefFind("house"), 22, 31, 2, true);
-    int h3 = PlaceBuilding(DefFind("house"), 23, 31, 2, true);
-    PlaceBuilding(DefFind("foodstall"), 24, 31, 2, true);
-    PlaceBuilding(DefFind("park"), 24, 29, 0, true);
-    PlaceBuilding(DefFind("toilets"), 25, 31, 2, true);
-    PlaceBuilding(DefFind("shop"), 22, 29, 0, true);
-    PlaceBuilding(DefFind("playground"), 20, 28, 0, true);
+    PlaceStarter("townhall", 27, 27, 3);
+    int h1 = PlaceStarter("house", 21, 31, 2);
+    int h2 = PlaceStarter("house", 22, 31, 2);
+    int h3 = PlaceStarter("house", 23, 31, 2);
+    PlaceStarter("foodstall", 24, 31, 2);
+    PlaceStarter("park", 24, 29, 0);
+    PlaceStarter("toilets", 25, 31, 2);
+    PlaceStarter("shop", 22, 29, 0);
+    PlaceStarter("playground", 20, 28, 0);
     RecomputeEntrances();
     int homes[3] = {h1, h2, h3};
 
     for (int i = 0; i < 7; i++) {
-        CitizenSpawn(homes[i % 3], false);
+        if (homes[i % 3] >= 0) {
+            CitizenSpawn(homes[i % 3], false);
+        }
     }
 
     LogEvent("%s was founded!", G.eco.townName);
@@ -360,12 +391,20 @@ void GameUpdate(float dt) {
         G.settings.postfx = !G.settings.postfx;
     }
 
-    if (IsKeyPressed(KEY_F5) && SaveGame("tinytopia.sav")) {
-        Notify("Game saved.", EMO_STAR, LIME, -1, -1);
+    if (IsKeyPressed(KEY_F5)) {
+        if (SaveGame("tinytopia.sav")) {
+            Notify("Game saved.", EMO_STAR, LIME, -1, -1);
+        } else {
+            Notify("Could not save the game!", EMO_EXCLAIM, RED, -1, -1);
+        }
     }
 
-    if (IsKeyPressed(KEY_F9) && LoadGame("tinytopia.sav")) {
-        Notify("Game loaded.", EMO_STAR, LIME, -1, -1);
+    if (IsKeyPressed(KEY_F9)) {
+        if (LoadGame("tinytopia.sav")) {
+            Notify("Game loaded.", EMO_STAR, LIME, -1, -1);
+        } else {
+            Notify("No save found.", EMO_QUESTION, ORANGE, -1, -1);
+        }
     }
 
     float speedMul =

@@ -491,6 +491,7 @@ float    TileHeight(int x, int z);
 
 /* citizens.c */
 void     CitizensUpdate(float dtMin, float dt);
+void     CitizensResetClock(void);
 int      CitizenSpawn(int home, bool arriving);
 void     CitizenRemove(int idx, const char *reason);
 void     CitizenThink(Citizen *c, const char *text, Emote e);

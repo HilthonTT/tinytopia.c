@@ -98,7 +98,7 @@ int main(int argc, char** argv) {
         G.eco.minuteOfDay = hour * 60;
     }
 
-    if (season >= 0) {
+    if (season >= 0 && season <= SEASON_WINTER) {
         G.season = (Season)season;
         G.eco.dayIndex = season * DAYS_PER_SEASON;
     }

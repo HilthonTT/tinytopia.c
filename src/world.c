@@ -338,8 +338,26 @@ static const char* s_streetNames[] = {"Maple",  "Oak",    "Willow", "Cedar",   "
                                       "Cherry", "Meadow", "Brook",  "Harbor",  "Lantern"};
 
 int PlaceBuilding(int def, int x, int z, int rot, bool free) {
-    if (def < 0) {
+    if (def < 0 || def >= DEF_COUNT) {
         return -1;
+    }
+
+    {
+        /* never place outside the map or on top of another building: the
+         * tile -> building index would be overwritten and the old building's
+         * tiles would point at the wrong owner */
+        int fw, fh;
+        FootprintSize(def, rot, &fw, &fh);
+
+        for (int i = 0; i < fw; i++) {
+            for (int k = 0; k < fh; k++) {
+                Tile* t = TileAt(x + i, z + k);
+
+                if (!t || t->building >= 0) {
+                    return -1;
+                }
+            }
+        }
     }
 
     int idx = -1;
@@ -405,6 +423,10 @@ int PlaceBuilding(int def, int x, int z, int rot, bool free) {
 }
 
 void RemoveBuilding(int idx, bool refund) {
+    if (idx < 0 || idx >= G.buildingCount) {
+        return;
+    }
+
     Building* b = &G.buildings[idx];
 
     if (!b->alive) {
@@ -429,6 +451,12 @@ void RemoveBuilding(int idx, bool refund) {
 
     if (G.ui.selectedBuilding == idx) {
         G.ui.selectedBuilding = -1;
+    }
+
+    for (int i = 0; i < MAX_NOTES; i++) {
+        if (G.notes[i].focusBuilding == idx) {
+            G.notes[i].focusBuilding = -1;
+        }
     }
 
     WorldUpdateFields();

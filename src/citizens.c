@@ -100,6 +100,11 @@ int CitizenModelCount(void) {
 
 int CitizenModelId(int i) {
     EnsureModels();
+
+    if (i < 0 || i >= CM_COUNT) {
+        return -1;
+    }
+
     return s_modelIds[i];
 }
 
@@ -135,6 +140,48 @@ static int CitizenIndex(const Citizen* c) {
     return (int)(c - G.citizens);
 }
 
+/* Step out of the building the citizen is currently in (home or venue):
+ * release the visitor/worker slot, move to the door and become idle. */
+static void ExitBuilding(Citizen* c) {
+    if (c->state != CS_HOME && c->state != CS_INSIDE) {
+        return;
+    }
+
+    if (c->target >= 0 && G.buildings[c->target].alive) {
+        Building* b = &G.buildings[c->target];
+
+        if (c->state == CS_INSIDE) {
+            if (b->visitors > 0) {
+                b->visitors--;
+            }
+
+            if (c->act == ACT_WORK && b->workers > 0) {
+                b->workers--;
+            }
+        }
+
+        c->pos = BuildingDoor(b);
+    }
+
+    c->state = CS_IDLE;
+}
+
+/* Whole minutes elapsed this frame, rounding the fraction stochastically so
+ * integer minute counters decay at the right rate on average. */
+static int MinutesElapsed(float dtMin) {
+    if (dtMin <= 0) {
+        return 0;
+    }
+
+    int m = (int)dtMin;
+
+    if (RandF() < dtMin - (float)m) {
+        m++;
+    }
+
+    return m;
+}
+
 void CitizenThink(Citizen* c, const char* text, Emote e) {
     if (text && text[0]) {
         snprintf(c->thought, sizeof(c->thought), "%s", text);
@@ -152,6 +199,10 @@ const char* ActivityName(Activity a) {
                               "Eating",      "Having fun", "Socialising",     "Using the toilet",
                               "Shopping",    "Strolling",  "Seeing a doctor", "Adopting a pet",
                               "Leaving town"};
+    if ((int)a < 0 || (int)a >= (int)(sizeof(n) / sizeof(n[0]))) {
+        return "?";
+    }
+
     return n[a];
 }
 
@@ -299,7 +350,9 @@ void CitizenRemove(int idx, const char* reason) {
         return;
     }
 
-    if (c->pet >= 0 && G.pets[c->pet].alive) {
+    ExitBuilding(c);
+
+    if (c->pet >= 0 && c->pet < MAX_PETS && G.pets[c->pet].alive) {
         G.pets[c->pet].alive = false;
     }
 
@@ -327,6 +380,12 @@ void CitizenRemove(int idx, const char* reason) {
     }
 
     c->alive = false;
+
+    for (int n = 0; n < MAX_NOTES; n++) {
+        if (G.notes[n].focusCitizen == idx) {
+            G.notes[n].focusCitizen = -1; /* the slot may be reused by someone else */
+        }
+    }
 
     if (G.ui.selectedCitizen == idx) {
         G.ui.selectedCitizen = -1;
@@ -505,9 +564,13 @@ static int FindVenue(Citizen* c, NeedType need, int* outCount) {
 }
 
 static bool GoTo(Citizen* c, int building, Activity act) {
+    if (building < 0 || building >= G.buildingCount) {
+        return false;
+    }
+
     Building* b = &G.buildings[building];
 
-    if (b->entX < 0) {
+    if (!b->alive || b->entX < 0) {
         return false;
     }
 
@@ -542,18 +605,7 @@ static bool GoTo(Citizen* c, int building, Activity act) {
         return false;
     }
 
-    if (c->state == CS_HOME || c->state == CS_INSIDE) {
-        if (c->target >= 0 && G.buildings[c->target].alive) {
-            Building* from = &G.buildings[c->target];
-
-            if (from->visitors > 0 && c->state == CS_INSIDE) {
-                from->visitors--;
-            }
-
-            c->pos = BuildingDoor(from);
-        }
-    }
-
+    ExitBuilding(c);
     c->pathLen = len;
     c->pathPos = 0;
     c->target = building;
@@ -573,19 +625,10 @@ static void Wander(Citizen* c) {
             continue;
         }
 
-        if (c->state == CS_HOME || c->state == CS_INSIDE) {
-            if (c->target >= 0 && G.buildings[c->target].alive) {
-                if (c->state == CS_INSIDE && G.buildings[c->target].visitors > 0) {
-                    G.buildings[c->target].visitors--;
-                }
-
-                c->pos = BuildingDoor(&G.buildings[c->target]);
-            }
-        }
-
         int len = FindPath(cx, cz, tx, tz, c->path, MAX_PATH, false);
 
         if (len > 0) {
+            ExitBuilding(c);
             c->pathLen = len;
             c->pathPos = 0;
             c->target = -1;
@@ -595,6 +638,7 @@ static void Wander(Citizen* c) {
         }
     }
 
+    ExitBuilding(c);
     c->state = CS_IDLE;
     c->stateTimer = RandRange(10, 30);
 }
@@ -708,15 +752,7 @@ static void Decide(Citizen* c) {
         if (RoadEdgeTile(&ex, &ez)) {
             int cx, cz;
             TileOf(c, &cx, &cz);
-
-            if (c->state == CS_INSIDE && c->target >= 0) {
-                if (G.buildings[c->target].visitors > 0) {
-                    G.buildings[c->target].visitors--;
-                }
-
-                c->pos = BuildingDoor(&G.buildings[c->target]);
-            }
-
+            ExitBuilding(c);
             int len = FindPath(cx, cz, ex, ez, c->path, MAX_PATH, false);
 
             if (len > 0) {
@@ -1084,7 +1120,9 @@ static void Arrive(Citizen* c) {
         }
     }
 
-    MakeFriends(c, bi);
+    if (c->npc == 0) {
+        MakeFriends(c, bi);
+    }
 }
 
 static void LeaveVenue(Citizen* c) {
@@ -1407,12 +1445,12 @@ static void UpdateNeeds(Citizen* c, float dtMin) {
 
     if (c->grief > 0) {
         target -= 18;
-        c->grief -= (int)fmaxf(1, dtMin);
+        c->grief -= MinutesElapsed(dtMin);
     }
 
     if (c->moodBonusTimer > 0) {
         target += c->moodBonus;
-        c->moodBonusTimer -= (int)fmaxf(1, dtMin);
+        c->moodBonusTimer -= MinutesElapsed(dtMin);
     }
 
     if (G.season == SEASON_WINTER && t && t->beauty > 3) {
@@ -1603,6 +1641,13 @@ static void Daily(Citizen* c) {
 static int s_lastDay = -1;
 static int s_lastHour = -1;
 
+/* Forget the last simulated day/hour so a new or loaded town doesn't run an extra
+ * daily/hourly tick (ageing, illness, births) on its first frame. */
+void CitizensResetClock(void) {
+    s_lastDay = -1;
+    s_lastHour = -1;
+}
+
 void CitizensUpdate(float dtMin, float dt) {
     EnsureModels();
     float simDt =
@@ -1651,6 +1696,11 @@ void CitizensUpdate(float dtMin, float dt) {
         c->animTime += simDt;
 
         if (dtMin <= 0) {
+            if (c->npc == 0) {
+                pop++;
+                happy += c->happiness;
+            }
+
             continue;
         }
 
@@ -1676,25 +1726,14 @@ void CitizensUpdate(float dtMin, float dt) {
                 Notify(TextFormat("%s is moving out (%s).", c->name, why), EMO_SAD, ORANGE, -1, i);
                 G.eco.departures++;
                 int ex, ez;
+                int cx, cz;
+                TileOf(c, &cx, &cz);
+                ExitBuilding(c);
                 c->act = ACT_LEAVE_TOWN;
                 c->home = -1;
                 c->job = -1;
 
                 if (RoadEdgeTile(&ex, &ez)) {
-                    int cx, cz;
-                    TileOf(c, &cx, &cz);
-
-                    if (c->state == CS_HOME || c->state == CS_INSIDE) {
-                        if (c->state == CS_INSIDE && c->target >= 0 &&
-                            G.buildings[c->target].visitors > 0) {
-                            G.buildings[c->target].visitors--;
-                        }
-
-                        if (c->target >= 0) {
-                            c->pos = BuildingDoor(&G.buildings[c->target]);
-                        }
-                    }
-
                     int len = FindPath(cx, cz, ex, ez, c->path, MAX_PATH, false);
 
                     if (len > 0) {

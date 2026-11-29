@@ -24,8 +24,12 @@ static const char* s_carModels[] = {
     "cars/race",
     "cars/tractor",
     "cars/race-future",
+    /* service vehicles: never picked for random traffic */
+    "cars/firetruck",
+    "cars/ambulance",
 };
-#define CAR_MODELS ((int)(sizeof(s_carModels) / sizeof(s_carModels[0])))
+#define CAR_MODELS     ((int)(sizeof(s_carModels) / sizeof(s_carModels[0])))
+#define TRAFFIC_MODELS 16
 static int s_carIds[CAR_MODELS];
 static bool s_ready;
 
@@ -99,7 +103,8 @@ static int SpawnCar(void) {
 
         v->alive = true;
         int r = RandInt(0, 100);
-        v->model = r < 60 ? RandInt(0, 4) : (r < 95 ? RandInt(5, 11) : RandInt(12, CAR_MODELS - 1));
+        v->model =
+            r < 60 ? RandInt(0, 4) : (r < 95 ? RandInt(5, 11) : RandInt(12, TRAFFIC_MODELS - 1));
         v->speed = RandRange(1.6f, 2.3f);
         v->pos = TileCenter(a % MAP_W, a / MAP_W);
         v->targetBuilding = -1;
@@ -111,6 +116,11 @@ static int SpawnCar(void) {
 
 int VehicleDispatch(const char* model, int building) {
     Ensure();
+
+    if (!model || building < 0 || building >= G.buildingCount || !G.buildings[building].alive) {
+        return -1;
+    }
+
     Building* target = &G.buildings[building];
     ServiceType st = strstr(model, "fire")
                          ? SERVICE_FIRE
@@ -251,9 +261,10 @@ void VehiclesUpdate(float dtMin, float dt) {
 
         if (v->pathPos >= v->pathLen) {
             if (v->service) {
-                Building* b = &G.buildings[v->targetBuilding];
-
-                if (b->alive && b->onFire > 0) {
+                Building* b = v->targetBuilding >= 0 && v->targetBuilding < G.buildingCount
+                                  ? &G.buildings[v->targetBuilding]
+                                  : NULL;
+                if (b && b->alive && b->onFire > 0) {
                     b->onFire = 0;
                     Notify(TextFormat("Firefighters saved %s!", b->name), EMO_STAR, SKYBLUE,
                            v->targetBuilding, -1);
@@ -519,6 +530,11 @@ void PetsDraw(bool shadowPass) {
 
         Vector3 pos = p->pos;
         pos.y = fabsf(sinf(p->hop)) * 0.06f;
+
+        if (p->model < 0 || p->model >= PET_MODELS) {
+            p->model = 0; /* e.g. from a bad save */
+        }
+
         DrawModelLit(s_petIds[p->model], pos, p->yaw, 0.11f, WHITE);
     }
 }

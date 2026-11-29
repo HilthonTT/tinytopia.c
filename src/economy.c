@@ -47,7 +47,7 @@ float DaylightFactor(void) {
 
 const char* SeasonName(Season s) {
     static const char* n[] = {"Spring", "Summer", "Autumn", "Winter"};
-    return n[s];
+    return ((int)s >= 0 && (int)s < 4) ? n[s] : "?";
 }
 
 void Notify(const char* text, int icon, Color c, int building, int citizen) {
@@ -228,7 +228,8 @@ static void CheckMedals(void) {
 /* Events                                                               */
 /* ------------------------------------------------------------------ */
 static void StartFire(void) {
-    int cands[MAX_BUILDINGS], n = 0;
+    static int cands[MAX_BUILDINGS * 2]; /* factories are listed twice */
+    int n = 0;
 
     for (int i = 0; i < G.buildingCount; i++) {
         Building* b = &G.buildings[i];
@@ -313,7 +314,7 @@ static void SpawnVisitor(int npcType) {
             char* sp = strchr(c->name, ' ');
 
             if (sp) {
-                memcpy(sp, " (tourist)", 11);
+                snprintf(sp, sizeof(c->name) - (size_t)(sp - c->name), " (tourist)");
             }
         }
     }
