@@ -52,8 +52,11 @@ static Vector2 Mouse(void) {
     return GetMousePosition();
 }
 
+/* While a modal window is open, the HUD underneath must not react to the mouse. */
+static bool s_inputBlocked;
+
 static bool Hover(Rectangle r) {
-    return CheckCollisionPointRec(Mouse(), r);
+    return !s_inputBlocked && CheckCollisionPointRec(Mouse(), r);
 }
 
 static void Claim(Rectangle r) {
@@ -90,15 +93,60 @@ static float TextW(const char* t, float size) {
     return MeasureTextEx(UiFontNarrow(), t, size, 1).x;
 }
 
-static void TextWrap(const char* t, Rectangle r, float size, Color c) {
-    char line[256] = {0};
+static float TextBoldW(const char* t, float size) {
+    return MeasureTextEx(UiFont(), t, size, 1).x;
+}
+
+/* Copy `t` into `out`, shortening it with ".." so it fits in `maxW` pixels. */
+static const char* FitText(char* out, size_t outSize, const char* t, float size, float maxW) {
+    snprintf(out, outSize, "%s", t);
+
+    if (TextW(out, size) <= maxW) {
+        return out;
+    }
+
+    size_t len = strlen(out);
+
+    while (len > 1) {
+        len--;
+        out[len] = 0;
+
+        while (len > 0 && out[len - 1] == ' ') {
+            out[--len] = 0;
+        }
+
+        if (len + 3 > outSize) {
+            continue;
+        }
+
+        out[len] = out[len + 1] = '.';
+        out[len + 2] = 0;
+
+        if (TextW(out, size) <= maxW) {
+            return out;
+        }
+
+        out[len] = 0;
+    }
+
+    return out;
+}
+
+static void SetTooltip(const char* t) {
+    snprintf(G.ui.tooltip, sizeof G.ui.tooltip, "%s", t);
+    G.ui.tooltipTimer = 0.1f;
+}
+
+/* Word-wrap `t` inside `r` (drawn only when `draw` is set). Returns the height used. */
+static float TextWrapEx(const char* t, Rectangle r, float size, Color c, bool draw) {
+    char line[256];
     float y = r.y;
     const char* p = t;
 
-    while (*p && y < r.y + r.height) {
+    while (*p && y + size <= r.y + r.height + 1) {
         int n = 0, lastSpace = -1;
 
-        while (p[n] && p[n] != '\n') {
+        while (p[n] && p[n] != '\n' && n < (int)sizeof line - 2) {
             memcpy(line, p, n + 1);
             line[n + 1] = 0;
 
@@ -114,16 +162,35 @@ static void TextWrap(const char* t, Rectangle r, float size, Color c) {
         }
 
         int take = (p[n] && p[n] != '\n' && lastSpace > 0) ? lastSpace : n;
+
+        if (take == 0 && p[0] != '\n') {
+            take = 1; /* a single glyph wider than the box: never loop forever */
+        }
+
         memcpy(line, p, take);
         line[take] = 0;
-        Text(line, r.x, y, size, c);
-        y += size + 2;
+
+        if (draw) {
+            Text(line, r.x, y, size, c);
+        }
+
+        y += size + 4;
         p += take;
 
         while (*p == ' ' || *p == '\n') {
             p++;
         }
     }
+
+    return y - r.y;
+}
+
+static float TextWrap(const char* t, Rectangle r, float size, Color c) {
+    return TextWrapEx(t, r, size, c, true);
+}
+
+static float TextWrapHeight(const char* t, float width, float size) {
+    return TextWrapEx(t, (Rectangle){0, 0, width, 100000}, size, BLANK, false);
 }
 
 void DrawNinePatchTex(Texture2D t, Rectangle dst, int border, Color tint) {
@@ -177,32 +244,38 @@ static bool Button(Rectangle r, const char* label, Texture2D icon, bool active, 
     }
 
     DrawNinePatchTex(TexGet(style), d, 12, WHITE);
-    Color tc = active ? (Color){70, 50, 10, 255} : (hov ? WHITE : (Color){60, 60, 70, 255});
-    float x = d.x + 8;
 
-    if (icon.id) {
-        float s = (d.height - 14) / (float)icon.height;
-        DrawTextureEx(
-            icon,
-            (Vector2){label && label[0] ? x : d.x + d.width / 2 - icon.width * s / 2, d.y + 5}, 0,
-            s,
-            label && label[0]
-                ? tc
-                : (active ? (Color){70, 50, 10, 255} : (hov ? WHITE : (Color){70, 70, 80, 255})));
-        x += icon.width * s + 6;
+    /* The texture has a 4px "depth" lip at the bottom: centre content above it. */
+    float faceH = d.height - 4;
+    Color tc = active ? (Color){70, 50, 10, 255} : (hov ? WHITE : (Color){60, 60, 70, 255});
+    bool hasLabel = label && label[0];
+    float iconSize = icon.id ? fminf(faceH - 16, 26) : 0;
+    float fs = fminf(20, faceH * 0.46f);
+    float gap = icon.id && hasLabel ? 8 : 0;
+    char fitted[64] = "";
+
+    if (hasLabel) {
+        FitText(fitted, sizeof fitted, label, fs, d.width - 20 - iconSize - gap);
     }
 
-    if (label && label[0]) {
-        float fs = fminf(20, d.height * 0.5f);
-        float tw = TextW(label, fs);
-        float tx = icon.id ? x : d.x + d.width / 2 - tw / 2;
-        DrawTextEx(UiFontNarrow(), label, (Vector2){tx, d.y + d.height / 2 - fs / 2 - 2}, fs, 1,
-                   tc);
+    float contentW = iconSize + gap + (hasLabel ? TextW(fitted, fs) : 0);
+    float x = d.x + d.width / 2 - contentW / 2;
+
+    if (icon.id) {
+        float s = iconSize / (float)fmaxf(icon.width, icon.height);
+        DrawTextureEx(
+            icon,
+            (Vector2){x + iconSize / 2 - icon.width * s / 2, d.y + faceH / 2 - icon.height * s / 2},
+            0, s, tc);
+        x += iconSize + gap;
+    }
+
+    if (hasLabel) {
+        DrawTextEx(UiFontNarrow(), fitted, (Vector2){x, d.y + faceH / 2 - fs / 2}, fs, 1, tc);
     }
 
     if (hov && tip) {
-        snprintf(G.ui.tooltip, sizeof(G.ui.tooltip), "%s", tip);
-        G.ui.tooltipTimer = 0.1f;
+        SetTooltip(tip);
     }
 
     if (Clicked(r)) {
@@ -242,8 +315,7 @@ static bool IconButtonEx(Rectangle r, Texture2D icon, bool active, const char* t
     }
 
     if (hov && tip) {
-        snprintf(G.ui.tooltip, sizeof(G.ui.tooltip), "%s", tip);
-        G.ui.tooltipTimer = 0.1f;
+        SetTooltip(tip);
     }
 
     if (Clicked(r)) {
@@ -358,84 +430,56 @@ void UiInit(void) {
 /* ------------------------------------------------------------------ */
 /* Top bar                                                              */
 /* ------------------------------------------------------------------ */
+#define TOPBAR_H 60
+
+/* One "icon + big value + small caption" group of the top bar. */
+typedef struct {
+    Texture2D icon;
+    float iconH;
+    Color iconTint;
+    const char* big;
+    Color bigColor;
+    const char* small;
+    Color smallColor;
+    float width;
+} StatBlock;
+
+/* compact: 0 = full, 1 = no icon, 2 = no icon and caption no wider than the value */
+static float StatBlockWidth(StatBlock* b, int compact) {
+    float iconW = b->icon.id && compact == 0 ? b->icon.width * (b->iconH / b->icon.height) + 10 : 0;
+    float bigW = TextW(b->big, 22), smallW = TextW(b->small, 14);
+
+    if (compact == 2) {
+        smallW = fminf(smallW, bigW + 16);
+    }
+
+    b->width = iconW + fmaxf(bigW, smallW);
+    return b->width;
+}
+
+static void DrawStatBlock(const StatBlock* b, float x, float midY, int compact) {
+    float iconW = 0;
+
+    if (b->icon.id && compact == 0) {
+        float s = b->iconH / b->icon.height;
+        iconW = b->icon.width * s + 10;
+        DrawTextureEx(b->icon, (Vector2){x, midY - b->iconH / 2}, 0, s, b->iconTint);
+    }
+
+    float tx = x + iconW;
+    char cap[48];
+    Text(b->big, tx, midY - 21, 22, b->bigColor);
+    Text(FitText(cap, sizeof cap, b->small, 14, b->width - iconW), tx, midY + 5, 14, b->smallColor);
+}
+
 static void TopBar(void) {
     int W = GetScreenWidth();
-    Rectangle bar = {6, 6, (float)W - 12, 60};
+    Rectangle bar = {6, 6, (float)W - 12, TOPBAR_H};
     Panel(bar);
-    float x = 22;
-    Texture2D flag = FlagTex(G.eco.flag);
+    float midY = bar.y + bar.height / 2;
+    float btn = 38, btnGap = 6, btnY = midY - btn / 2 - 1;
 
-    if (flag.id) {
-        DrawTextureEx(flag, (Vector2){x, 14}, 0, 0.66f, WHITE);
-    }
-
-    x += 50;
-    TextBold(G.eco.townName, x, 15, 22, COL_GOLD);
-    Texture2D rk = RankTex(TownRank());
-    float nameW = MeasureTextEx(UiFont(), G.eco.townName, 22, 1).x;
-    DrawTextureEx(rk, (Vector2){x + nameW + 6, 12}, 0, 0.55f, WHITE);
-    Text(RankName(TownRank()), x, 40, 16, COL_DIM);
-    x += fmaxf(nameW + 50, 150);
-
-    /* money */
-    Texture2D money = TexGet("ui/mobile/icon_money.png");
-    DrawTextureEx(money, (Vector2){x, 16}, 0, 0.5f, COL_GOLD);
-    Text(FmtMoney(G.eco.money), x + 38, 14, 24, G.eco.money < 0 ? COL_BAD : COL_TEXT);
-    float net = G.eco.incomeYesterday - G.eco.expensesYesterday;
-    Text(TextFormat("%s%s/day", net >= 0 ? "+" : "", FmtMoney(net)), x + 38, 40, 15,
-         net >= 0 ? COL_GOOD : COL_BAD);
-    Rectangle mr = {x, 10, 140, 50};
-
-    if (Hover(mr)) {
-        snprintf(G.ui.tooltip, sizeof G.ui.tooltip, "Treasury. Today: +%s income, -%s spent.",
-                 FmtMoney(G.eco.incomeToday), FmtMoney(G.eco.expensesToday));
-        G.ui.tooltipTimer = 0.1f;
-    }
-
-    x += 150;
-
-    /* population */
-    Texture2D pop = TexGet("ui/boardgame/players.png");
-    DrawTextureEx(pop, (Vector2){x, 12}, 0, 0.32f, WHITE);
-    Text(TextFormat("%d", G.eco.population), x + 46, 14, 24, COL_TEXT);
-    Text(TextFormat("%d free homes", G.eco.housingTotal - G.eco.population > 0
-                                         ? G.eco.housingTotal - G.eco.population
-                                         : 0),
-         x + 46, 40, 15, COL_DIM);
-    x += 190;
-
-    /* happiness */
-    Texture2D face = EmoteTex(MoodEmote(G.eco.avgHappiness));
-    DrawTextureEx(face, (Vector2){x, 14}, 0, 0.95f, WHITE);
-    Text(TextFormat("%d%%", (int)G.eco.avgHappiness), x + 38, 14, 24,
-         G.eco.avgHappiness > 60 ? COL_GOOD : (G.eco.avgHappiness > 35 ? COL_GOLD : COL_BAD));
-    Text(TextFormat("Rating %d", (int)G.eco.rating), x + 38, 40, 15, COL_DIM);
-    x += 140;
-
-    /* date & time */
-    Texture2D clock = TexGet("ui/boardgame/duration.png");
-    DrawTextureEx(clock, (Vector2){x, 12}, 0, 0.32f, WHITE);
-    int h = (int)(G.eco.minuteOfDay / 60), m = (int)fmodf(G.eco.minuteOfDay, 60);
-    Text(TextFormat("%02d:%02d", h, m), x + 46, 14, 24,
-         IsNight() ? (Color){160, 180, 255, 255} : COL_TEXT);
-    Text(TextFormat("Day %d  %s", G.eco.dayIndex + 1, SeasonName(G.season)), x + 46, 40, 15,
-         COL_DIM);
-    x += 170;
-
-    /* speed */
-    const char* icons[4] = {"pause", "forward", "fastForward", "next"};
-    const char* tips[4] = {"Pause (Space)", "Normal speed (1)", "Fast (2)", "Fastest (3)"};
-
-    for (int i = 0; i < 4; i++) {
-        if (IconButton((Rectangle){x + i * 44, 14, 40, 42}, Icon(icons[i]), G.eco.speed == i,
-                       tips[i])) {
-            G.eco.speed = i;
-        }
-    }
-
-    x += 184;
-
-    /* right side buttons */
+    /* right side buttons, laid out first so they never get pushed off-screen */
     struct {
         const char* icon;
         int win;
@@ -448,38 +492,140 @@ static void TopBar(void) {
         {"leaderboardsComplex", W_STATS, "Town stats, budget & medals (Tab)"},
     };
 
-    float rx = W - 22 - 44;
+    float rx = bar.x + bar.width - 16 - btn;
 
     for (int i = 0; i < 5; i++) {
-        if (rx < x) {
-            break;
-        }
-
-        if (IconButton((Rectangle){rx, 14, 40, 42}, Icon(rb[i].icon), s_window == rb[i].win,
+        if (IconButton((Rectangle){rx, btnY, btn, btn}, Icon(rb[i].icon), s_window == rb[i].win,
                        rb[i].tip)) {
             s_window = s_window == rb[i].win ? W_NONE : rb[i].win;
             PlaySfx(s_window ? SFX_OPEN : SFX_CLOSE);
         }
 
-        rx -= 46;
+        rx -= btn + btnGap;
     }
 
-    if (rx > x) {
-        static const char* ovNames[] = {"Beauty", "Pollution", "Fire cover", "Health cover",
-                                        "Police cover"};
-        if (IconButton((Rectangle){rx, 14, 40, 42}, Icon("contrast"), G.ui.overlay,
-                       "Data overlay (O): beauty, pollution, services")) {
-            if (!G.ui.overlay) {
-                G.ui.overlay = true;
-                G.ui.overlayType = 0;
-            } else if (++G.ui.overlayType > 4) {
-                G.ui.overlay = false;
-            }
+    static const char* ovNames[] = {"Beauty", "Pollution", "Fire cover", "Health cover",
+                                    "Police cover"};
+    if (IconButton((Rectangle){rx, btnY, btn, btn}, Icon("contrast"), G.ui.overlay,
+                   "Data overlay (O): beauty, pollution, services")) {
+        if (!G.ui.overlay) {
+            G.ui.overlay = true;
+            G.ui.overlayType = 0;
+        } else if (++G.ui.overlayType > 4) {
+            G.ui.overlay = false;
+        }
+    }
+
+    float rightEdge = rx - 14;
+
+    /* speed buttons sit just left of the menu buttons */
+    const char* icons[4] = {"pause", "right", "fastForward", "next"};
+    const char* tips[4] = {"Pause (Space)", "Normal speed (1)", "Fast (2)", "Fastest (3)"};
+    float speedW = 4 * btn + 3 * 4;
+    float sx = rightEdge - speedW;
+
+    for (int i = 0; i < 4; i++) {
+        if (IconButton((Rectangle){sx + i * (btn + 4), btnY, btn, btn}, Icon(icons[i]),
+                       G.eco.speed == i, tips[i])) {
+            G.eco.speed = i;
+        }
+    }
+
+    rightEdge = sx - 10;
+
+    /* town name, flag and rank */
+    float x = bar.x + 16;
+    Texture2D flag = FlagTex(G.eco.flag);
+
+    if (flag.id) {
+        float fs = 34.0f / flag.height;
+        DrawTextureEx(flag, (Vector2){x, midY - 17}, 0, fs, WHITE);
+        x += flag.width * fs + 10;
+    }
+
+    char name[48];
+    FitText(name, sizeof name, G.eco.townName, 20, 190);
+    TextBold(name, x, midY - 22, 20, COL_GOLD);
+    float nameW = TextBoldW(name, 20);
+    Texture2D rk = RankTex(TownRank());
+    float rkS = 22.0f / (rk.height ? rk.height : 22);
+    DrawTextureEx(rk, (Vector2){x + nameW + 6, midY - 23}, 0, rkS, WHITE);
+    Text(RankName(TownRank()), x, midY + 5, 14, COL_DIM);
+    x += fmaxf(nameW + 6 + rk.width * rkS, TextW(RankName(TownRank()), 14)) + 12;
+
+    /* stat groups share the space between the name and the speed buttons */
+    float net = G.eco.incomeYesterday - G.eco.expensesYesterday;
+    int freeHomes = G.eco.housingTotal - G.eco.population;
+    char money[32], netStr[40], popStr[16], homes[32], happy[16], rating[24], clock[16], day[32];
+    snprintf(money, sizeof money, "%s", FmtMoney(G.eco.money));
+    snprintf(netStr, sizeof netStr, "%s%s/day", net >= 0 ? "+" : "", FmtMoney(net));
+    snprintf(popStr, sizeof popStr, "%d", G.eco.population);
+    snprintf(homes, sizeof homes, "%d free homes", freeHomes > 0 ? freeHomes : 0);
+    snprintf(happy, sizeof happy, "%d%%", (int)G.eco.avgHappiness);
+    snprintf(rating, sizeof rating, "Rating %d", (int)G.eco.rating);
+    snprintf(clock, sizeof clock, "%02d:%02d", (int)(G.eco.minuteOfDay / 60),
+             (int)fmodf(G.eco.minuteOfDay, 60));
+    snprintf(day, sizeof day, "Day %d  %s", G.eco.dayIndex + 1, SeasonName(G.season));
+    StatBlock blocks[4] = {
+        {TexGet("ui/mobile/icon_money.png"), 30, COL_GOLD, money,
+         G.eco.money < 0 ? COL_BAD : COL_TEXT, netStr, net >= 0 ? COL_GOOD : COL_BAD},
+        {TexGet("ui/boardgame/players.png"), 32, WHITE, popStr, COL_TEXT, homes, COL_DIM},
+        {EmoteTex(MoodEmote(G.eco.avgHappiness)), 34, WHITE, happy,
+         G.eco.avgHappiness > 60 ? COL_GOOD : (G.eco.avgHappiness > 35 ? COL_GOLD : COL_BAD),
+         rating, COL_DIM},
+        {TexGet("ui/boardgame/duration.png"), 32, WHITE, clock,
+         IsNight() ? (Color){160, 180, 255, 255} : COL_TEXT, day, COL_DIM},
+    };
+
+    /* use the most detailed layout that fits */
+    int compact = 0;
+    float total = 0;
+
+    for (; compact <= 2; compact++) {
+        total = 0;
+
+        for (int i = 0; i < 4; i++) {
+            total += StatBlockWidth(&blocks[i], compact);
         }
 
-        if (G.ui.overlay) {
-            Text(ovNames[G.ui.overlayType], rx - 10, 66, 16, COL_GOLD);
+        if (total + 3 * 12 <= rightEdge - x) {
+            break;
         }
+    }
+
+    if (compact > 2) {
+        compact = 2;
+    }
+
+    float gap = Clamp((rightEdge - x - total) / 4, 10, 48);
+
+    for (int i = 0; i < 4; i++) {
+        if (x + blocks[i].width > rightEdge) {
+            break; /* tiny window: drop what doesn't fit instead of overlapping */
+        }
+
+        DrawStatBlock(&blocks[i], x, midY, compact);
+        Rectangle hr = {x, bar.y, blocks[i].width, bar.height};
+
+        if (i == 0 && Hover(hr)) {
+            char tip[128];
+            snprintf(tip, sizeof tip, "Treasury. Today: +%s income, ", FmtMoney(G.eco.incomeToday));
+            snprintf(tip + strlen(tip), sizeof tip - strlen(tip), "-%s spent.",
+                     FmtMoney(G.eco.expensesToday));
+            SetTooltip(tip);
+        }
+
+        x += blocks[i].width + gap;
+    }
+
+    /* small badge under the bar naming the active overlay */
+    if (G.ui.overlay) {
+        const char* ov = TextFormat("Overlay: %s", ovNames[G.ui.overlayType]);
+        float w = TextW(ov, 15) + 24;
+        Rectangle pr = {bar.x + bar.width - w - 10, bar.y + bar.height + 6, w, 28};
+        DrawRectangleRounded(pr, 0.4f, 6, (Color){20, 24, 38, 230});
+        DrawRectangleRoundedLinesEx(pr, 0.4f, 6, 1.5f, COL_BORDER);
+        Text(ov, pr.x + 12, pr.y + 7, 15, COL_GOLD);
     }
 }
 
@@ -525,6 +671,12 @@ static void DefTooltip(int di) {
     G.ui.tooltipTimer = 0.1f;
 }
 
+#define TOOLBAR_H  166
+#define CARD_W     92
+#define CARD_H     96
+#define CARD_GAP   6
+#define MINIMAP_SZ 196
+
 static bool Card(Rectangle r, Texture2D tex, const char* name, const char* sub, bool active,
                  bool locked) {
     Claim(r);
@@ -533,44 +685,48 @@ static bool Card(Rectangle r, Texture2D tex, const char* name, const char* sub, 
                                    : (hov ? "ui/uipack/Blue/Default/button_square_depth_flat.png"
                                           : "ui/uipack/Grey/Default/button_square_depth_flat.png")),
                      r, 10, WHITE);
+    float fs = 13;
+    float textTop = r.y + r.height - 38; /* two text lines above the 4px button lip */
     if (tex.id) {
-        float s = fminf((r.width - 16) / tex.width, (r.height - 40) / tex.height);
-        DrawTextureEx(tex, (Vector2){r.x + r.width / 2 - tex.width * s / 2, r.y + 5}, 0, s,
-                      locked ? Fade(BLACK, 0.5f) : WHITE);
+        float box = textTop - r.y - 6;
+        float s = fminf((r.width - 12) / tex.width, box / tex.height);
+        DrawTextureEx(tex,
+                      (Vector2){r.x + r.width / 2 - tex.width * s / 2,
+                                r.y + 4 + box / 2 - tex.height * s / 2},
+                      0, s, locked ? Fade(BLACK, 0.5f) : WHITE);
     }
 
     if (locked) {
-        DrawTextureEx(Icon("locked"), (Vector2){r.x + r.width / 2 - 15, r.y + 14}, 0, 0.3f, WHITE);
+        Texture2D lk = Icon("locked");
+        float s = 26.0f / (lk.height ? lk.height : 26);
+        DrawTextureEx(lk, (Vector2){r.x + r.width / 2 - lk.width * s / 2, r.y + 14}, 0, s, WHITE);
     }
 
     Color tc = active ? (Color){70, 50, 10, 255} : (hov ? WHITE : (Color){50, 52, 64, 255});
-    float fs = 13;
-    char nm[24];
-    snprintf(nm, sizeof nm, "%s", name);
-
-    while (TextW(nm, fs) > r.width - 6 && strlen(nm) > 3) {
-        nm[strlen(nm) - 1] = 0;
-    }
-
-    DrawTextEx(UiFontNarrow(), nm,
-               (Vector2){r.x + r.width / 2 - TextW(nm, fs) / 2, r.y + r.height - 34}, fs, 1, tc);
+    char nm[48];
+    FitText(nm, sizeof nm, name, fs, r.width - 8);
+    DrawTextEx(UiFontNarrow(), nm, (Vector2){r.x + r.width / 2 - TextW(nm, fs) / 2, textTop}, fs, 1,
+               tc);
     if (sub) {
         DrawTextEx(UiFontNarrow(), sub,
-                   (Vector2){r.x + r.width / 2 - TextW(sub, fs) / 2, r.y + r.height - 20}, fs, 1,
+                   (Vector2){r.x + r.width / 2 - TextW(sub, fs) / 2, textTop + 16}, fs, 1,
                    active ? tc : (hov ? COL_GOLD : (Color){30, 110, 40, 255}));
     }
 
-    if (Clicked(r)) {
-        return true;
-    }
+    return Clicked(r);
+}
 
-    return false;
+/* Small arrow button used to page through card rows. */
+static bool PageArrow(Rectangle r, bool left, const char* tip) {
+    return IconButtonColor(r,
+                           TexGet(left ? "ui/uipack/Blue/Default/arrow_decorative_w_small.png"
+                                       : "ui/uipack/Blue/Default/arrow_decorative_e_small.png"),
+                           false, tip);
 }
 
 static void Toolbar(void) {
     int W = GetScreenWidth(), H = GetScreenHeight();
-    float th = 132;
-    Rectangle panel = {6, H - th - 6, (float)W - 12 - 200, th};
+    Rectangle panel = {6, H - TOOLBAR_H - 6, (float)W - 12 - MINIMAP_SZ - 6, TOOLBAR_H};
     Panel(panel);
 
     /* category tabs */
@@ -590,11 +746,11 @@ static void Toolbar(void) {
         {CAT_CATALOG, "menuGrid", false},
     };
 
-    float tx = panel.x + 14, ty = panel.y + 10;
+    float tx = panel.x + 16, ty = panel.y + 12, tabW = 42, tabH = 40;
 
     for (int i = 0; i < CAT_COUNT; i++) {
         Texture2D ic = tabs[i].preview ? PreviewGet(tabs[i].icon) : Icon(tabs[i].icon);
-        Rectangle r = {tx + i * 46, ty, 42, 38};
+        Rectangle r = {tx + i * (tabW + 4), ty, tabW, tabH};
 
         if (IconButtonEx(r, ic, G.ui.tab == tabs[i].c, CategoryName(tabs[i].c), !tabs[i].preview)) {
             G.ui.tab = tabs[i].c;
@@ -602,32 +758,54 @@ static void Toolbar(void) {
         }
     }
 
-    Text(CategoryName(G.ui.tab), tx + CAT_COUNT * 46 + 8, ty + 8, 20, COL_GOLD);
+    float hx = tx + CAT_COUNT * (tabW + 4) + 10;
+    TextBold(CategoryName(G.ui.tab), hx, ty + 10, 20, COL_GOLD);
+    hx += TextBoldW(CategoryName(G.ui.tab), 20) + 20;
+    float headerRight = panel.x + panel.width - 16;
 
-    if (G.ui.tool != TOOL_SELECT) {
-        Rectangle cr = {tx + CAT_COUNT * 46 + 120, ty, 120, 38};
+    if (G.ui.tool != TOOL_SELECT && hx + 120 <= headerRight) {
+        Rectangle cr = {headerRight - 120, ty, 120, tabH};
 
         if (Button(cr, "Cancel", Icon("cross"), false, "Back to select tool (Esc / right-click)")) {
             SelectTool(TOOL_SELECT, -1);
         }
-        /* pixel key prompts: [R] rotate  [Esc] cancel */
-        float hx = cr.x + 134;
+        /* key prompts: [R] rotate  [Esc] cancel, right-aligned before the button */
+        float px = cr.x - 12;
 
-        if (G.ui.tool == TOOL_BUILD) {
-            DrawTextureEx(TexGet("ui/prompts-pixel/tile_0088.png"), (Vector2){hx, ty + 3}, 0, 2.0f,
-                          WHITE);
-            Text("rotate", hx + 36, ty + 10, 16, COL_DIM);
-            hx += 124;
+        struct {
+            const char* tex;
+            const char* label;
+            bool show;
+        } hints[2] = {
+            {"ui/prompts/keyboard_escape.png", "cancel", true},
+            {"ui/prompts/keyboard_r.png", "rotate", G.ui.tool == TOOL_BUILD},
+        };
+
+        for (int i = 0; i < 2; i++) {
+            if (!hints[i].show) {
+                continue;
+            }
+
+            Texture2D k = TexGet(hints[i].tex);
+            float ks = 30.0f / (k.height ? k.height : 30);
+            float w = k.width * ks + 6 + TextW(hints[i].label, 15);
+
+            if (px - w < hx) {
+                break;
+            }
+
+            px -= w;
+            DrawTextureEx(k, (Vector2){px, ty + tabH / 2 - 17}, 0, ks, WHITE);
+            Text(hints[i].label, px + k.width * ks + 6, ty + tabH / 2 - 9, 15, COL_DIM);
+            px -= 18;
         }
 
-        DrawTextureEx(TexGet("ui/prompts-pixel/tile_0017.png"), (Vector2){hx, ty + 3}, 0, 2.0f,
-                      WHITE);
-        Text("cancel", hx + 36, ty + 10, 16, COL_DIM);
+        headerRight = px;
     }
 
     /* cards */
-    float cx = panel.x + 14, cy = panel.y + 54, cw = 72, ch = 72;
-    float maxX = panel.x + panel.width - 14;
+    float cy = panel.y + 12 + tabH + 10, cw = CARD_W, ch = CARD_H;
+    float cx = panel.x + 16, maxX = panel.x + panel.width - 16;
 
     if (G.ui.tab == CAT_ROADS) {
         struct {
@@ -637,8 +815,7 @@ static void Toolbar(void) {
             const char* tip;
         } it[] = {
             {"Road", "roads/road-straight", "$25/tile", TOOL_ROAD, 0,
-             "Roads: cars drive here, people walk on the sidewalks. Drag to "
-             "build."},
+             "Roads: cars drive here, people walk on the sidewalks. Drag to build."},
             {"Park Path", "coaster/path-straight", "$10/tile", TOOL_PATH, 0,
              "Pedestrian path with fences. Cheap, no cars. Drag to build."},
             {"Bulldoze", "graveyard/debris", "refund 40%", TOOL_BULLDOZE, 0,
@@ -652,12 +829,16 @@ static void Toolbar(void) {
         };
 
         for (int i = 0; i < 6; i++) {
-            Rectangle r = {cx + i * (cw + 6), cy, cw, ch};
+            Rectangle r = {cx + i * (cw + CARD_GAP), cy, cw, ch};
+
+            if (r.x + r.width > maxX) {
+                break;
+            }
+
             bool act = G.ui.tool == it[i].t &&
                        (it[i].t != TOOL_TERRAIN || G.ui.terrainBrush == it[i].brush);
             if (Hover(r)) {
-                snprintf(G.ui.tooltip, sizeof G.ui.tooltip, "%s", it[i].tip);
-                G.ui.tooltipTimer = 0.1f;
+                SetTooltip(it[i].tip);
             }
 
             if (Card(r, PreviewGet(it[i].prev), it[i].name, it[i].sub, act, false)) {
@@ -669,45 +850,65 @@ static void Toolbar(void) {
         return;
     }
 
+    float arrowW = 30;
+
     if (G.ui.tab == CAT_CATALOG) {
         int packs = CatalogPackCount();
 
-        if (IconButtonColor((Rectangle){cx, cy + 14, 32, 40},
-                            TexGet("ui/uipack/Grey/Default/arrow_basic_w.png"), false,
-                            "Previous pack")) {
-            G.ui.catalogPack = (G.ui.catalogPack + packs - 1) % packs;
-            G.ui.catalogPage = 0;
+        if (packs <= 0) {
+            Text("No asset packs found.", cx, cy + 30, 16, COL_DIM);
+            return;
         }
 
-        const char* title = CatalogPackTitle(G.ui.catalogPack);
-        Text(title, cx + 40, cy + 10, 16, COL_GOLD);
+        G.ui.catalogPack = ((G.ui.catalogPack % packs) + packs) % packs;
         int count = CatalogModelCount(G.ui.catalogPack);
-        int perPage = (int)((maxX - (cx + 180) - 40) / (cw + 6));
+        int perPage = (int)((maxX - cx - 2 * (arrowW + CARD_GAP) + CARD_GAP) / (cw + CARD_GAP));
 
         if (perPage < 1) {
             perPage = 1;
         }
 
-        int pages = (count + perPage - 1) / perPage;
-        Text(TextFormat("%d models  %d/%d", count, G.ui.catalogPage + 1, pages > 0 ? pages : 1),
-             cx + 40, cy + 32, 13, COL_DIM);
-        if (IconButtonColor((Rectangle){cx + 140, cy + 14, 32, 40},
-                            TexGet("ui/uipack/Grey/Default/arrow_basic_e.png"), false,
-                            "Next pack")) {
-            G.ui.catalogPack = (G.ui.catalogPack + 1) % packs;
-            G.ui.catalogPage = 0;
+        int pages = count > 0 ? (count + perPage - 1) / perPage : 1;
+
+        if (G.ui.catalogPage >= pages) {
+            G.ui.catalogPage = pages - 1;
         }
 
-        float gx = cx + 180;
+        /* pack selector lives in the header row */
+        float px = hx;
 
-        if (IconButtonColor((Rectangle){gx, cy + 14, 28, 40},
-                            TexGet("ui/uipack/Blue/Default/arrow_decorative_w_small.png"), false,
-                            "Previous page")) {
-            G.ui.catalogPage =
-                G.ui.catalogPage > 0 ? G.ui.catalogPage - 1 : (pages > 0 ? pages - 1 : 0);
+        if (px + 36 * 2 + 160 <= headerRight) {
+            if (IconButtonColor((Rectangle){px, ty + 2, 32, 36},
+                                TexGet("ui/uipack/Grey/Default/arrow_basic_w.png"), false,
+                                "Previous pack")) {
+                G.ui.catalogPack = (G.ui.catalogPack + packs - 1) % packs;
+                G.ui.catalogPage = 0;
+            }
+
+            char title[64];
+            float titleW = fminf(220, headerRight - px - 2 * 40 - 10);
+            FitText(title, sizeof title, CatalogPackTitle(G.ui.catalogPack), 16, titleW);
+            Text(title, px + 40, ty + 2, 16, COL_TEXT);
+            Text(TextFormat("%d models - page %d/%d", count, G.ui.catalogPage + 1, pages), px + 40,
+                 ty + 22, 13, COL_DIM);
+            float nx = px + 40 +
+                       fmaxf(TextW(title, 16), TextW(TextFormat("%d models - page %d/%d", count,
+                                                                G.ui.catalogPage + 1, pages),
+                                                     13)) +
+                       8;
+            if (IconButtonColor((Rectangle){nx, ty + 2, 32, 36},
+                                TexGet("ui/uipack/Grey/Default/arrow_basic_e.png"), false,
+                                "Next pack")) {
+                G.ui.catalogPack = (G.ui.catalogPack + 1) % packs;
+                G.ui.catalogPage = 0;
+            }
         }
 
-        gx += 34;
+        if (PageArrow((Rectangle){cx, cy + ch / 2 - 22, arrowW, 40}, true, "Previous page")) {
+            G.ui.catalogPage = G.ui.catalogPage > 0 ? G.ui.catalogPage - 1 : pages - 1;
+        }
+
+        float gx = cx + arrowW + CARD_GAP;
 
         for (int i = 0; i < perPage; i++) {
             int mi = G.ui.catalogPage * perPage + i;
@@ -717,7 +918,7 @@ static void Toolbar(void) {
             }
 
             const char* path = CatalogModelPath(G.ui.catalogPack, mi);
-            Rectangle r = {gx + i * (cw + 6), cy, cw, ch};
+            Rectangle r = {gx + i * (cw + CARD_GAP), cy, cw, ch};
             const char* nm = strchr(path, '/') ? strchr(path, '/') + 1 : path;
             const char* prefixes[] = {
                 "building-", "character-", "animal-", "coaster-", "low-detail-building-",
@@ -733,9 +934,7 @@ static void Toolbar(void) {
             bool act = G.ui.tool == TOOL_BUILD && G.ui.buildDef >= 0 &&
                        strcmp(DEFS[G.ui.buildDef].id, path) == 0;
             if (Hover(r)) {
-                snprintf(G.ui.tooltip, sizeof G.ui.tooltip,
-                         "%s\nDecoration ($10). Any model from any pack!", path);
-                G.ui.tooltipTimer = 0.1f;
+                SetTooltip(TextFormat("%s\nDecoration ($10). Any model from any pack!", path));
             }
 
             if (Card(r, PreviewGet(path), nm, "$10", act, false)) {
@@ -747,17 +946,16 @@ static void Toolbar(void) {
             }
         }
 
-        if (IconButtonColor((Rectangle){gx + perPage * (cw + 6), cy + 14, 28, 40},
-                            TexGet("ui/uipack/Blue/Default/arrow_decorative_e_small.png"), false,
-                            "Next page")) {
-            G.ui.catalogPage = pages > 0 ? (G.ui.catalogPage + 1) % pages : 0;
+        if (PageArrow((Rectangle){gx + perPage * (cw + CARD_GAP), cy + ch / 2 - 22, arrowW, 40},
+                      false, "Next page")) {
+            G.ui.catalogPage = (G.ui.catalogPage + 1) % pages;
         }
 
         return;
     }
+
     /* regular categories */
     static float scroll[CAT_COUNT];
-    int idx = 0;
     int items[256], n = 0;
 
     for (int i = 0; i < DEF_COUNT && n < 256; i++) {
@@ -766,24 +964,40 @@ static void Toolbar(void) {
         }
     }
 
-    int fit = (int)((maxX - cx) / (cw + 6));
+    int fit = (int)((maxX - cx + CARD_GAP) / (cw + CARD_GAP));
+    bool paged = n > fit;
 
-    if (n > fit && Hover(panel)) {
-        scroll[G.ui.tab] -= GetMouseWheelMove() * 2;
+    if (paged) {
+        /* leave room for the arrows on both ends */
+        fit = (int)((maxX - cx - 2 * (arrowW + CARD_GAP) + CARD_GAP) / (cw + CARD_GAP));
+
+        if (fit < 1) {
+            fit = 1;
+        }
+
+        if (Hover(panel)) {
+            scroll[G.ui.tab] -= GetMouseWheelMove() * 2;
+        }
+
+        if (PageArrow((Rectangle){cx, cy + ch / 2 - 22, arrowW, 40}, true, "Scroll left")) {
+            scroll[G.ui.tab] -= fit;
+        }
+
+        if (PageArrow((Rectangle){maxX - arrowW, cy + ch / 2 - 22, arrowW, 40}, false,
+                      "Scroll right")) {
+            scroll[G.ui.tab] += fit;
+        }
+
+        cx += arrowW + CARD_GAP;
     }
 
     scroll[G.ui.tab] = Clamp(scroll[G.ui.tab], 0, (float)(n > fit ? n - fit : 0));
     int start = (int)scroll[G.ui.tab];
 
-    for (int k = start; k < n; k++) {
+    for (int k = start, idx = 0; k < n && idx < fit; k++, idx++) {
         int di = items[k];
         const BuildingDef* d = &DEFS[di];
-        Rectangle r = {cx + idx * (cw + 6), cy, cw, ch};
-
-        if (r.x + r.width > maxX) {
-            break;
-        }
-
+        Rectangle r = {cx + idx * (cw + CARD_GAP), cy, cw, ch};
         bool locked = d->unlockPop > G.eco.population;
         bool act = G.ui.tool == TOOL_BUILD && G.ui.buildDef == di;
 
@@ -801,13 +1015,14 @@ static void Toolbar(void) {
                 SelectTool(TOOL_BUILD, di);
             }
         }
-
-        idx++;
     }
 
-    if (n > fit) {
-        Text(TextFormat("scroll %d/%d", start + 1, n - fit + 1), maxX - 90, panel.y + 14, 13,
-             COL_DIM);
+    if (paged) {
+        const char* info =
+            TextFormat("%d-%d of %d", start + 1, start + fit < n ? start + fit : n, n);
+        if (TextW(info, 14) + hx < headerRight) {
+            Text(info, headerRight - TextW(info, 14), ty + 12, 14, COL_DIM);
+        }
     }
 }
 
@@ -859,7 +1074,7 @@ static Color MiniColor(int x, int z) {
 
 static void Minimap(void) {
     int W = GetScreenWidth(), H = GetScreenHeight();
-    float size = 190;
+    float size = MINIMAP_SZ;
     Rectangle r = {W - size - 6, H - size - 6, size, size};
     s_minimapTimer -= GetFrameTime();
 
@@ -913,20 +1128,32 @@ static void Minimap(void) {
     }
 }
 
+static void FocusTownHall(void) {
+    for (int i = 0; i < G.buildingCount; i++) {
+        if (G.buildings[i].alive && strcmp(DEFS[G.buildings[i].def].id, "townhall") == 0) {
+            CameraFocus(BuildingCenter(&G.buildings[i]));
+            return;
+        }
+    }
+}
+
 /* ------------------------------------------------------------------ */
 /* On-screen camera pad (mobile controls pack)                          */
 /* ------------------------------------------------------------------ */
 static void CameraPad(void) {
     int H = GetScreenHeight();
-    float x = 14, y = H - 132 - 6 - 130;
-    Rectangle area = {x, y, 200, 120};
+    float padSize = 96, btn = 36, gap = 4;
+    float x = 16, y = H - TOOLBAR_H - 6 - 12 - padSize;
     Texture2D dpad = TexGet("ui/mobile/dpad.png");
-    float s = 110.0f / (dpad.width ? dpad.width : 110);
-    Rectangle dr = {x, y + 5, dpad.width * s, dpad.height * s};
+    float s = padSize / (dpad.width ? dpad.width : padSize);
+    Rectangle dr = {x, y, padSize, padSize};
     Claim(dr);
-    DrawTextureEx(dpad, (Vector2){dr.x, dr.y}, 0, s, Fade(WHITE, Hover(dr) ? 0.95f : 0.7f));
+    bool hov = Hover(dr);
+    DrawCircleV((Vector2){dr.x + padSize / 2, dr.y + padSize / 2}, padSize / 2 + 4,
+                Fade((Color){20, 24, 38, 255}, hov ? 0.55f : 0.4f));
+    DrawTextureEx(dpad, (Vector2){dr.x, dr.y}, 0, s, Fade(WHITE, hov ? 1.0f : 0.85f));
 
-    if (Hover(dr) && IsMouseButtonDown(MOUSE_BUTTON_LEFT)) {
+    if (hov && IsMouseButtonDown(MOUSE_BUTTON_LEFT)) {
         Vector2 m = Mouse();
         float cx = dr.x + dr.width / 2, cy = dr.y + dr.height / 2;
         float dx = (m.x - cx) / (dr.width / 2), dy = (m.y - cy) / (dr.height / 2);
@@ -938,33 +1165,32 @@ static void CameraPad(void) {
         s_clickConsumed = true;
     }
 
-    float bx = x + 122;
+    if (hov) {
+        SetTooltip("Hold to pan the camera (WASD / arrows)");
+    }
 
-    if (IconButton((Rectangle){bx, y + 4, 34, 34}, TexGet("ui/mobile/icon_arrow_rotate.png"), false,
+    /* 2x2 grid of camera buttons, vertically centred on the pad */
+    float bx = x + padSize + 12, by = y + padSize / 2 - btn - gap / 2;
+
+    if (IconButton((Rectangle){bx, by, btn, btn}, TexGet("ui/mobile/icon_arrow_rotate.png"), false,
                    "Rotate (Q/E)")) {
         G.rig.targetYaw += 45;
     }
 
-    if (IconButton((Rectangle){bx + 38, y + 4, 34, 34}, TexGet("ui/mobile/icon_size_larger.png"),
-                   false, "Zoom in (wheel / +)")) {
+    if (IconButton((Rectangle){bx + btn + gap, by, btn, btn},
+                   TexGet("ui/mobile/icon_size_larger.png"), false, "Zoom in (wheel / +)")) {
         G.rig.targetDist = Clamp(G.rig.targetDist * 0.8f, 4, 60);
     }
 
-    if (IconButton((Rectangle){bx + 38, y + 42, 34, 34}, TexGet("ui/mobile/icon_size_smaller.png"),
-                   false, "Zoom out (wheel / -)")) {
+    if (IconButton((Rectangle){bx, by + btn + gap, btn, btn},
+                   TexGet("ui/mobile/icon_crosshair.png"), false, "Jump to town hall (H)")) {
+        FocusTownHall();
+    }
+
+    if (IconButton((Rectangle){bx + btn + gap, by + btn + gap, btn, btn},
+                   TexGet("ui/mobile/icon_size_smaller.png"), false, "Zoom out (wheel / -)")) {
         G.rig.targetDist = Clamp(G.rig.targetDist * 1.25f, 4, 60);
     }
-
-    if (IconButton((Rectangle){bx, y + 42, 34, 34}, TexGet("ui/mobile/icon_crosshair.png"), false,
-                   "Jump to town hall (H)")) {
-        for (int i = 0; i < G.buildingCount; i++) {
-            if (G.buildings[i].alive && strcmp(DEFS[G.buildings[i].def].id, "townhall") == 0) {
-                CameraFocus(BuildingCenter(&G.buildings[i]));
-            }
-        }
-    }
-
-    (void)area;
 }
 
 /* ------------------------------------------------------------------ */
@@ -982,17 +1208,22 @@ static void Notes(void) {
 
         n->timer -= GetFrameTime();
         float a = Clamp01(n->timer);
-        float w = fminf(640, TextW(n->text, 15) + 70);
+        char line[sizeof n->text];
+        float maxW = fminf(560, GetScreenWidth() * 0.42f);
+        FitText(line, sizeof line, n->text, 15, maxW - 66);
+        float w = TextW(line, 15) + 66;
         Rectangle r = {10 - (1 - Clamp01((8 - n->timer) * 4)) * 60, y, w, 40};
         Claim(r);
         PixelPanel(r, 10, Fade(WHITE, a));
-        DrawRectangle((int)r.x + 4, (int)r.y + 4, 4, 32, Fade(n->color, a));
+        DrawRectangle((int)r.x + 5, (int)r.y + 5, 4, 30, Fade(n->color, a));
         Texture2D e = EmoteTex((Emote)n->icon);
-        DrawTextureEx(e, (Vector2){r.x + 12, r.y + 4}, 0, 0.85f, Fade(WHITE, a));
-        BeginScissorMode((int)r.x, (int)r.y, (int)r.width - 8, (int)r.height);
-        DrawTextEx(UiFontNarrow(), n->text, (Vector2){r.x + 48, r.y + 12}, 15, 1,
+        float es = 28.0f / (e.height ? e.height : 28);
+        DrawTextureEx(e, (Vector2){r.x + 14, r.y + 6}, 0, es, Fade(WHITE, a));
+        DrawTextEx(UiFontNarrow(), line, (Vector2){r.x + 50, r.y + 12}, 15, 1,
                    Fade((Color){70, 45, 25, 255}, a));
-        EndScissorMode();
+        if (Hover(r) && strcmp(line, n->text) != 0) {
+            SetTooltip(n->text);
+        }
 
         if (Clicked(r)) {
             if (n->focusBuilding >= 0 && G.buildings[n->focusBuilding].alive) {
@@ -1014,37 +1245,83 @@ static void Notes(void) {
 /* ------------------------------------------------------------------ */
 /* Inspectors                                                           */
 /* ------------------------------------------------------------------ */
-static void CitizenInspector(void) {
-    int ci = G.ui.selectedCitizen;
-    Citizen* c = &G.citizens[ci];
+#define INK      (Color){80, 55, 35, 255}
+#define INK_SOFT (Color){120, 90, 60, 255}
+#define INK_LINK (Color){40, 90, 140, 255}
+#define INK_HOT  (Color){30, 120, 200, 255}
+#define INK_BAD  (Color){170, 45, 35, 255}
+#define INK_OK   (Color){40, 120, 50, 255}
 
-    if (!c->alive) {
+static float s_inspectorBottom; /* last frame's inspector bottom edge, 0 when hidden */
+
+/* Inspector panel on the right. Its height comes from the previous frame's content. */
+static Rectangle InspectorFrame(float* lastHeight) {
+    int W = GetScreenWidth(), H = GetScreenHeight();
+    float top = TOPBAR_H + 14;
+
+    /* may grow over the minimap column on small screens; the minimap then hides */
+    float maxH = H - 12 - top;
+    float h = Clamp(*lastHeight > 0 ? *lastHeight : 300, 120, maxH);
+    Rectangle r = {W - 362.0f, top, 356, h};
+    Parchment(r);
+    s_inspectorBottom = r.y + r.height;
+
+    /* on small screens long content is clipped to the panel (ended in UiDraw) */
+    BeginScissorMode((int)r.x, (int)r.y, (int)r.width, (int)r.height - 6);
+    return r;
+}
+
+/* Single line of inspector text, shortened to fit `maxW`. */
+static void InkText(const char* t, float x, float y, float size, Color c, float maxW) {
+    char buf[160];
+    FitText(buf, sizeof buf, t, size, maxW);
+    DrawTextEx(UiFontNarrow(), buf, (Vector2){x, y}, size, 1, c);
+}
+
+static void InkLabelValue(const char* label, const char* value, float x, float y, float w,
+                          Color valueColor) {
+    float lw = TextW(label, 15);
+    DrawTextEx(UiFontNarrow(), label, (Vector2){x, y}, 15, 1, INK_SOFT);
+    InkText(value, x + lw + 8, y, 15, valueColor, w - lw - 8);
+}
+
+static void CitizenInspector(void) {
+    static float lastH;
+    int ci = G.ui.selectedCitizen;
+
+    if (ci < 0 || ci >= MAX_CITIZENS || !G.citizens[ci].alive) {
         G.ui.selectedCitizen = -1;
+        s_followCitizen = false;
         return;
     }
 
-    int W = GetScreenWidth();
-    Rectangle r = {W - 356, 78, 350, 520};
-    Parchment(r);
-    Color ink = (Color){80, 55, 35, 255};
-    float x = r.x + 18, y = r.y + 16;
-    Texture2D flag = FlagTex(c->flag);
-    DrawTextureEx(flag, (Vector2){x, y}, 0, 0.5f, WHITE);
-    DrawTextEx(UiFont(), c->name, (Vector2){x + 40, y + 2}, 20, 1, ink);
+    Citizen* c = &G.citizens[ci];
+    Rectangle r = InspectorFrame(&lastH);
+    float x = r.x + 20, y = r.y + 18, w = r.width - 40;
 
-    if (IconButton((Rectangle){r.x + r.width - 44, r.y + 10, 32, 32}, Icon("cross"), false,
+    /* header: flag, name, follow & close buttons */
+    Texture2D flag = FlagTex(c->flag);
+    float fs = 22.0f / (flag.height ? flag.height : 22);
+    DrawTextureEx(flag, (Vector2){x, y + 2}, 0, fs, WHITE);
+    float nameX = x + flag.width * fs + 10;
+    char name[48];
+    FitText(name, sizeof name, c->name, 20, r.x + r.width - 96 - nameX);
+    DrawTextEx(UiFont(), name, (Vector2){nameX, y + 2}, 20, 1, INK);
+
+    if (IconButton((Rectangle){r.x + r.width - 46, r.y + 12, 32, 32}, Icon("cross"), false,
                    "Close")) {
         G.ui.selectedCitizen = -1;
         s_followCitizen = false;
         return;
     }
 
-    if (IconButton((Rectangle){r.x + r.width - 80, r.y + 10, 32, 32}, Icon("target"),
+    if (IconButton((Rectangle){r.x + r.width - 82, r.y + 12, 32, 32}, Icon("target"),
                    s_followCitizen, "Follow with camera")) {
         s_followCitizen = !s_followCitizen;
     }
 
-    y += 34;
+    y += 36;
+
     const char* kind =
         c->npc == 1
             ? "Raider"
@@ -1053,125 +1330,148 @@ static void CitizenInspector(void) {
                    : (c->age < 16
                           ? "Child"
                           : (c->age >= 67 ? "Retired" : (c->job >= 0 ? "Worker" : "Unemployed"))));
-    DrawTextEx(UiFontNarrow(), TextFormat("Age %d  -  %s  -  %s", (int)c->age, kind, c->flag),
-               (Vector2){x, y}, 16, 1, ink);
+    InkText(TextFormat("Age %d  -  %s  -  %s", (int)c->age, kind, c->flag), x, y, 15, INK_SOFT, w);
     y += 22;
-    DrawTextEx(UiFontNarrow(),
-               TextFormat("%s, %s", TraitName(c->traits[0]), TraitName(c->traits[1])),
-               (Vector2){x, y}, 16, 1, (Color){40, 90, 140, 255});
-    Rectangle tr = {x, y, 300, 18};
+    const char* traits = TextFormat("%s, %s", TraitName(c->traits[0]), TraitName(c->traits[1]));
+    InkText(traits, x, y, 15, INK_LINK, w);
 
-    if (Hover(tr)) {
-        snprintf(G.ui.tooltip, sizeof G.ui.tooltip, "%s: %s\n%s: %s", TraitName(c->traits[0]),
-                 TraitDesc(c->traits[0]), TraitName(c->traits[1]), TraitDesc(c->traits[1]));
-        G.ui.tooltipTimer = 0.1f;
+    if (Hover((Rectangle){x, y, fminf(w, TextW(traits, 15)), 18})) {
+        SetTooltip(TextFormat("%s: %s\n%s: %s", TraitName(c->traits[0]), TraitDesc(c->traits[0]),
+                              TraitName(c->traits[1]), TraitDesc(c->traits[1])));
     }
 
-    y += 26;
+    y += 28;
 
-    /* mood */
-    DrawTextureEx(EmoteTex(MoodEmote(c->happiness)), (Vector2){x, y - 4}, 0, 0.9f, WHITE);
-    DrawTextEx(UiFontNarrow(), TextFormat("Happiness %d%%", (int)c->happiness),
-               (Vector2){x + 36, y}, 17, 1, ink);
-    Bar((Rectangle){x + 196, y + 2, 116, 18}, c->happiness / 100, NeedBarColor(c->happiness));
+    /* mood + needs, all bars share one column */
+    float barX = x + 104, barW = w - 104;
+    Texture2D mood = EmoteTex(MoodEmote(c->happiness));
+    float ms = 24.0f / (mood.height ? mood.height : 24);
+    DrawTextureEx(mood, (Vector2){x, y - 3}, 0, ms, WHITE);
+    DrawTextEx(UiFontNarrow(), TextFormat("%d%%", (int)c->happiness), (Vector2){x + 30, y + 1}, 17,
+               1, INK);
+    Bar((Rectangle){barX, y + 1, barW, 18}, c->happiness / 100, NeedBarColor(c->happiness));
     y += 30;
 
     for (int n = 0; n < NEED_COUNT; n++) {
-        DrawTextEx(UiFontNarrow(), NeedName((NeedType)n), (Vector2){x, y}, 15, 1, ink);
-        Bar((Rectangle){x + 90, y + 1, 220, 15}, c->needs[n] / 100, NeedBarColor(c->needs[n]));
+        DrawTextEx(UiFontNarrow(), NeedName((NeedType)n), (Vector2){x, y}, 15, 1, INK);
+        Bar((Rectangle){barX, y + 1, barW, 15}, c->needs[n] / 100, NeedBarColor(c->needs[n]));
         y += 21;
     }
 
-    y += 4;
-    DrawTextEx(UiFontNarrow(), TextFormat("Wallet: %s", FmtMoney(c->money)), (Vector2){x, y}, 16, 1,
-               ink);
+    y += 8;
+    DrawLineEx((Vector2){x, y}, (Vector2){x + w, y}, 1, Fade(INK_SOFT, 0.4f));
+    y += 10;
+
+    /* facts */
+    InkLabelValue("Wallet", FmtMoney(c->money), x, y, w, INK);
     y += 20;
-    DrawTextEx(
-        UiFontNarrow(),
-        TextFormat("Doing: %s%s", ActivityName(c->act), c->state == CS_WALKING ? " (walking)" : ""),
-        (Vector2){x, y}, 16, 1, ink);
+    InkLabelValue(
+        "Doing",
+        TextFormat("%s%s", ActivityName(c->act), c->state == CS_WALKING ? " (walking)" : ""), x, y,
+        w, INK);
     y += 20;
 
-    if (c->target >= 0 && G.buildings[c->target].alive && c->state != CS_IDLE) {
-        DrawTextEx(UiFontNarrow(), TextFormat("At/To: %s", G.buildings[c->target].name),
-                   (Vector2){x, y}, 15, 1, ink);
-        y += 19;
+    if (c->target >= 0 && c->target < G.buildingCount && G.buildings[c->target].alive &&
+        c->state != CS_IDLE) {
+        InkLabelValue(c->state == CS_WALKING ? "Going to" : "At", G.buildings[c->target].name, x, y,
+                      w, INK);
+        y += 20;
     }
 
-    DrawTextEx(UiFontNarrow(),
-               TextFormat("Home: %s", c->home >= 0 ? G.buildings[c->home].name : "none"),
-               (Vector2){x, y}, 15, 1, ink);
-    y += 19;
-    DrawTextEx(UiFontNarrow(),
-               TextFormat("Job: %s", c->job >= 0 ? G.buildings[c->job].name : "none"),
-               (Vector2){x, y}, 15, 1, ink);
-    y += 19;
+    bool hasHome = c->home >= 0 && c->home < G.buildingCount && G.buildings[c->home].alive;
+    bool hasJob = c->job >= 0 && c->job < G.buildingCount && G.buildings[c->job].alive;
+    InkLabelValue("Home", hasHome ? G.buildings[c->home].name : "none", x, y, w, INK);
+    y += 20;
+    InkLabelValue("Job", hasJob ? G.buildings[c->job].name : "none", x, y, w, INK);
+    y += 20;
 
-    if (c->partner >= 0) {
-        DrawTextureEx(EmoteTex(EMO_HEART), (Vector2){x, y - 3}, 0, 0.55f, WHITE);
-        Rectangle pr = {x + 22, y, 260, 18};
-        DrawTextEx(UiFontNarrow(), TextFormat("Partner: %s", G.citizens[c->partner].name),
-                   (Vector2){pr.x, pr.y}, 15, 1, (Color){170, 50, 90, 255});
+    if (c->partner >= 0 && c->partner < MAX_CITIZENS && G.citizens[c->partner].alive) {
+        Texture2D heart = EmoteTex(EMO_HEART);
+        float hs = 18.0f / (heart.height ? heart.height : 18);
+        const char* lbl = "Partner";
+        float lw = TextW(lbl, 15);
+        DrawTextEx(UiFontNarrow(), lbl, (Vector2){x, y}, 15, 1, INK_SOFT);
+        DrawTextureEx(heart, (Vector2){x + lw + 6, y - 1}, 0, hs, WHITE);
+        float px = x + lw + 6 + heart.width * hs + 4;
+        Rectangle pr = {px, y, fminf(w - (px - x), TextW(G.citizens[c->partner].name, 15)), 18};
+        InkText(G.citizens[c->partner].name, px, y, 15,
+                Hover(pr) ? INK_HOT : (Color){170, 50, 90, 255}, w - (px - x));
         if (Clicked(pr)) {
             G.ui.selectedCitizen = c->partner;
         }
 
-        y += 19;
+        y += 20;
     }
 
     if (c->friendCount > 0) {
-        DrawTextEx(UiFontNarrow(), "Friends:", (Vector2){x, y}, 15, 1, ink);
-        float fx = x + 62;
+        const char* lbl = "Friends";
+        float lw = TextW(lbl, 15) + 8;
+        DrawTextEx(UiFontNarrow(), lbl, (Vector2){x, y}, 15, 1, INK_SOFT);
+        float fx = x + lw;
 
-        for (int f = 0; f < c->friendCount; f++) {
-            Citizen* o = &G.citizens[c->friends[f]];
+        for (int f = 0; f < c->friendCount && f < MAX_FRIENDS; f++) {
+            int oi = c->friends[f];
 
-            if (!o->alive) {
+            if (oi < 0 || oi >= MAX_CITIZENS || !G.citizens[oi].alive) {
                 continue;
             }
-
-            const char* first = o->name;
-            char nm[16];
+            /* first name only */
+            char nm[24];
             int k = 0;
 
-            while (first[k] && first[k] != ' ' && k < 15) {
-                nm[k] = first[k];
+            while (G.citizens[oi].name[k] && G.citizens[oi].name[k] != ' ' && k < 23) {
+                nm[k] = G.citizens[oi].name[k];
                 k++;
             }
 
             nm[k] = 0;
-            Rectangle fr = {fx, y, TextW(nm, 15) + 8, 18};
-            DrawTextEx(UiFontNarrow(), nm, (Vector2){fx, y}, 15, 1,
-                       Hover(fr) ? (Color){30, 120, 200, 255} : (Color){40, 90, 140, 255});
-            if (Clicked(fr)) {
-                G.ui.selectedCitizen = c->friends[f];
+            float nw = TextW(nm, 15);
+
+            if (fx + nw > x + w) { /* wrap onto the next line, aligned after the label */
+                fx = x + lw;
+                y += 20;
             }
 
-            fx += fr.width;
+            Rectangle fr = {fx, y, nw, 18};
+            DrawTextEx(UiFontNarrow(), nm, (Vector2){fx, y}, 15, 1, Hover(fr) ? INK_HOT : INK_LINK);
+
+            if (Clicked(fr)) {
+                G.ui.selectedCitizen = oi;
+            }
+
+            fx += nw + 12;
         }
 
-        y += 19;
+        y += 20;
     }
 
     if (c->pet >= 0) {
-        DrawTextEx(UiFontNarrow(), "Has a pet companion", (Vector2){x, y}, 15, 1, ink);
-        y += 19;
+        DrawTextEx(UiFontNarrow(), "Has a pet companion", (Vector2){x, y}, 15, 1, INK_OK);
+        y += 20;
     }
 
     if (c->sickness > 0) {
-        DrawTextEx(UiFontNarrow(), "Feeling sick", (Vector2){x, y}, 15, 1,
-                   (Color){160, 40, 40, 255});
-        y += 19;
+        DrawTextEx(UiFontNarrow(), "Feeling sick", (Vector2){x, y}, 15, 1, INK_BAD);
+        y += 20;
     }
+
     /* thought bubble */
     if (c->thoughtTimer > 0 && c->thought[0]) {
-        Rectangle tb = {r.x + 12, r.y + r.height - 62, r.width - 24, 48};
+        y += 8;
+        const char* q = TextFormat("\"%s\"", c->thought);
+        float textW = w - 56;
+        float th = TextWrapHeight(q, textW, 15);
+        Rectangle tb = {r.x + 12, y, r.width - 24, fmaxf(44, th + 18)};
         PixelPanel(tb, 7, WHITE);
-        DrawTextureEx(EmoteTex(c->emote != EMO_NONE ? c->emote : EMO_IDEA),
-                      (Vector2){tb.x + 6, tb.y + 6}, 0, 0.9f, WHITE);
-        TextWrap(TextFormat("\"%s\"", c->thought),
-                 (Rectangle){tb.x + 44, tb.y + 6, tb.width - 52, 40}, 15, (Color){60, 45, 30, 255});
+        Texture2D em = EmoteTex(c->emote != EMO_NONE ? c->emote : EMO_IDEA);
+        float es = 28.0f / (em.height ? em.height : 28);
+        DrawTextureEx(em, (Vector2){tb.x + 8, tb.y + tb.height / 2 - 14}, 0, es, WHITE);
+        TextWrapEx(q, (Rectangle){tb.x + 46, tb.y + tb.height / 2 - (th - 4) / 2, textW, th}, 15,
+                   (Color){60, 45, 30, 255}, true);
+        y += tb.height;
     }
+
+    lastH = y + 16 - r.y;
 
     if (s_followCitizen && c->state != CS_HOME && c->state != CS_INSIDE) {
         G.rig.target = Vector3Lerp(G.rig.target, c->pos, Clamp01(GetFrameTime() * 4));
@@ -1179,54 +1479,71 @@ static void CitizenInspector(void) {
 }
 
 static void BuildingInspector(void) {
+    static float lastH;
     int bi = G.ui.selectedBuilding;
-    Building* b = &G.buildings[bi];
 
-    if (!b->alive) {
+    if (bi < 0 || bi >= G.buildingCount || !G.buildings[bi].alive) {
         G.ui.selectedBuilding = -1;
         return;
     }
 
+    Building* b = &G.buildings[bi];
     const BuildingDef* d = &DEFS[b->def];
-    int W = GetScreenWidth();
     bool home = d->kind == KIND_HOME;
-    Rectangle r = {W - 356, 78, 350, home ? 470.0f : 380.0f};
-    Parchment(r);
-    Color ink = (Color){80, 55, 35, 255};
-    float x = r.x + 18, y = r.y + 16;
+    Rectangle r = InspectorFrame(&lastH);
+    float x = r.x + 20, y = r.y + 18, w = r.width - 40;
+
+    /* header: preview, names, close button */
+    int variant =
+        d->variantCount ? ((b->variant % d->variantCount) + d->variantCount) % d->variantCount : 0;
     Texture2D pv =
-        PreviewGet(d->preview ? d->preview
-                              : (d->variantCount ? d->variants[b->variant % d->variantCount] : ""));
+        PreviewGet(d->preview ? d->preview : (d->variantCount ? d->variants[variant] : ""));
     if (d->variantCount && !d->partCount) {
-        pv = PreviewGet(d->variants[b->variant % d->variantCount]);
+        pv = PreviewGet(d->variants[variant]);
     }
 
-    DrawTextureEx(pv, (Vector2){x, y}, 0, 1.0f, WHITE);
-    DrawTextEx(UiFont(), b->name, (Vector2){x + 74, y + 4}, 17, 1, ink);
-    DrawTextEx(UiFontNarrow(), d->name, (Vector2){x + 74, y + 28}, 15, 1,
-               (Color){120, 90, 60, 255});
-    if (IconButton((Rectangle){r.x + r.width - 44, r.y + 10, 32, 32}, Icon("cross"), false,
+    float pvSize = 64;
+
+    if (pv.id) {
+        float ps = pvSize / fmaxf(pv.width, pv.height);
+        DrawTextureEx(pv, (Vector2){x, y}, 0, ps, WHITE);
+    }
+
+    float hx = x + pvSize + 12, hw = r.x + r.width - 56 - hx;
+    bool sameName = strcmp(b->name, d->name) == 0;
+    char nm[64];
+    FitText(nm, sizeof nm, b->name, 18, hw);
+    DrawTextEx(UiFont(), nm, (Vector2){hx, y + (sameName ? 20 : 8)}, 18, 1, INK);
+
+    if (!sameName) {
+        InkText(d->name, hx, y + 34, 15, INK_SOFT, hw);
+    }
+
+    if (IconButton((Rectangle){r.x + r.width - 46, r.y + 12, 32, 32}, Icon("cross"), false,
                    "Close")) {
         G.ui.selectedBuilding = -1;
         return;
     }
 
-    y += 72;
+    y += pvSize + 14;
+
+    bool needsRoad = d->kind != KIND_DECOR && d->kind != KIND_ENERGY;
     const char* status =
         b->onFire > 0
             ? "ON FIRE!"
             : (b->built < 1 ? TextFormat("Under construction %d%%", (int)(b->built * 100))
-                            : ((b->entX < 0 && d->kind != KIND_DECOR && d->kind != KIND_ENERGY)
-                                   ? "No road access!"
-                                   : "Operating"));
-    Color sc = b->onFire > 0 || (b->entX < 0 && d->kind != KIND_DECOR && d->kind != KIND_ENERGY)
-                   ? (Color){180, 40, 30, 255}
-                   : (Color){40, 120, 50, 255};
+                            : ((b->entX < 0 && needsRoad) ? "No road access!" : "Operating"));
+    Color sc = b->onFire > 0 || (b->entX < 0 && needsRoad) ? INK_BAD : INK_OK;
     DrawTextEx(UiFontNarrow(), status, (Vector2){x, y}, 17, 1, sc);
-    y += 24;
-    TextWrap(d->desc ? d->desc : "", (Rectangle){x, y, r.width - 36, 40}, 14,
-             (Color){110, 85, 60, 255});
-    y += 42;
+    y += 26;
+
+    if (d->desc && d->desc[0]) {
+        y += TextWrap(d->desc, (Rectangle){x, y, w, 200}, 14, (Color){110, 85, 60, 255}) + 6;
+    }
+
+    DrawLineEx((Vector2){x, y}, (Vector2){x + w, y}, 1, Fade(INK_SOFT, 0.4f));
+    y += 10;
+
     int staff = 0, res = 0;
 
     for (int i = 0; i < MAX_CITIZENS; i++) {
@@ -1243,126 +1560,141 @@ static void BuildingInspector(void) {
         }
     }
 
+    float barX = x + 150, barW = w - 150;
+
     if (home) {
-        DrawTextEx(UiFontNarrow(), TextFormat("Residents: %d / %d", res, d->capacity),
-                   (Vector2){x, y}, 16, 1, ink);
+        InkLabelValue("Residents", TextFormat("%d / %d", res, d->capacity), x, y, w, INK);
         y += 22;
     }
 
     if (d->jobs) {
-        DrawTextEx(UiFontNarrow(), TextFormat("Staff: %d / %d", staff, d->jobs), (Vector2){x, y},
-                   16, 1, ink);
-        Bar((Rectangle){x + 150, y + 1, 150, 16}, staff / (float)d->jobs, "Blue");
+        InkLabelValue("Staff", TextFormat("%d / %d", staff, d->jobs), x, y, barX - x, INK);
+        Bar((Rectangle){barX, y + 1, barW, 16}, staff / (float)d->jobs, "Blue");
         y += 22;
     }
 
     if (d->kind == KIND_SHOP || d->kind == KIND_VENUE) {
-        DrawTextEx(UiFontNarrow(), TextFormat("Visitors now: %d / %d", b->visitors, d->capacity),
-                   (Vector2){x, y}, 16, 1, ink);
+        InkLabelValue("Visitors now", TextFormat("%d / %d", b->visitors, d->capacity), x, y, w,
+                      INK);
         y += 22;
-        DrawTextEx(UiFontNarrow(),
-                   TextFormat("Ticket: %s   Visits today: %d",
-                              FmtMoney(d->price * G.eco.priceLevel), b->visitsToday),
-                   (Vector2){x, y}, 16, 1, ink);
+        InkLabelValue("Ticket", FmtMoney(d->price * G.eco.priceLevel), x, y, w, INK);
         y += 22;
-        DrawTextEx(UiFontNarrow(), "Rating", (Vector2){x, y}, 16, 1, ink);
-        Bar((Rectangle){x + 150, y + 1, 150, 16}, b->rating / 100, NeedBarColor(b->rating));
+        InkLabelValue("Visits today", TextFormat("%d", b->visitsToday), x, y, w, INK);
+        y += 22;
+        DrawTextEx(UiFontNarrow(), "Rating", (Vector2){x, y}, 15, 1, INK_SOFT);
+        Bar((Rectangle){barX, y + 1, barW, 16}, b->rating / 100, NeedBarColor(b->rating));
         y += 22;
     }
 
     if (d->kind == KIND_WORK || d->kind == KIND_ENERGY || d->kind == KIND_SHOP ||
         d->kind == KIND_VENUE) {
-        DrawTextEx(UiFontNarrow(),
-                   TextFormat("Revenue today: %s  (total %s)", FmtMoney(b->revenueToday),
-                              FmtMoney(b->revenueTotal)),
-                   (Vector2){x, y}, 16, 1, ink);
+        InkLabelValue("Revenue today", FmtMoney(b->revenueToday), x, y, w, INK);
+        y += 22;
+        InkLabelValue("Revenue total", FmtMoney(b->revenueTotal), x, y, w, INK);
         y += 22;
     }
 
     if (d->kind == KIND_CEMETERY) {
-        DrawTextEx(UiFontNarrow(), TextFormat("Resting here: %d / %d", b->residents, d->capacity),
-                   (Vector2){x, y}, 16, 1, ink);
+        InkLabelValue("Resting here", TextFormat("%d / %d", b->residents, d->capacity), x, y, w,
+                      INK);
         y += 22;
     }
 
     if (d->upkeep) {
-        DrawTextEx(UiFontNarrow(), TextFormat("Upkeep: %s/day", FmtMoney((float)d->upkeep)),
-                   (Vector2){x, y}, 16, 1, ink);
+        InkLabelValue("Upkeep", TextFormat("%s/day", FmtMoney((float)d->upkeep)), x, y, w, INK);
         y += 22;
     }
 
-    if (home) {
-        float rx = x;
+    /* residents in two columns */
+    if (home && res > 0) {
+        y += 4;
+        float colW = w / 2;
+        int col = 0;
 
-        for (int i = 0; i < MAX_CITIZENS && y < r.y + r.height - 60; i++) {
+        for (int i = 0; i < MAX_CITIZENS; i++) {
             Citizen* c = &G.citizens[i];
 
             if (!c->alive || c->home != bi || c->npc) {
                 continue;
             }
 
-            Rectangle cr = {rx, y, 150, 20};
-            DrawTextureEx(EmoteTex(MoodEmote(c->happiness)), (Vector2){rx, y - 2}, 0, 0.55f, WHITE);
-            DrawTextEx(UiFontNarrow(), c->name, (Vector2){rx + 22, y}, 15, 1,
-                       Hover(cr) ? (Color){30, 120, 200, 255} : ink);
+            float cx = x + col * colW;
+            Rectangle cr = {cx, y, colW - 6, 20};
+            Texture2D mood = EmoteTex(MoodEmote(c->happiness));
+            float ms = 18.0f / (mood.height ? mood.height : 18);
+            DrawTextureEx(mood, (Vector2){cx, y - 1}, 0, ms, WHITE);
+            InkText(c->name, cx + 22, y, 15, Hover(cr) ? INK_HOT : INK, colW - 30);
+
             if (Clicked(cr)) {
                 G.ui.selectedCitizen = i;
                 G.ui.selectedBuilding = -1;
                 return;
             }
 
-            if (rx > x) {
-                rx = x;
-                y += 21;
-            } else {
-                rx += 155;
+            if (++col == 2) {
+                col = 0;
+                y += 22;
             }
         }
 
-        if (rx > x) {
-            y += 21;
+        if (col) {
+            y += 22;
         }
     }
 
-    Rectangle br = {r.x + 18, r.y + r.height - 52, 150, 38};
+    /* actions */
+    y += 10;
+    float bw = (w - 10) / 2;
 
     if (strcmp(d->id, "townhall") != 0 &&
-        Button(br, "Demolish", Icon("trashcan"), false, "Remove this building (40% refund)")) {
+        Button((Rectangle){x, y, bw, 40}, "Demolish", Icon("trashcan"), false,
+               "Remove this building (40% refund)")) {
         RemoveBuilding(bi, true);
         PlaySfx(SFX_DEMOLISH);
+        G.ui.selectedBuilding = -1;
         return;
     }
 
-    if (Button((Rectangle){r.x + 180, r.y + r.height - 52, 150, 38}, "Focus", Icon("zoom"), false,
+    if (Button((Rectangle){x + bw + 10, y, bw, 40}, "Focus", Icon("zoom"), false,
                "Move camera here")) {
         CameraFocus(BuildingCenter(b));
     }
+
+    y += 40;
+    lastH = y + 18 - r.y;
 }
 
 /* ------------------------------------------------------------------ */
 /* Windows                                                              */
 /* ------------------------------------------------------------------ */
+/* Centred modal window with a ribbon title. Content should start at r.y + WIN_TOP. */
+#define WIN_TOP 44
+
 static Rectangle WindowFrame(const char* title, float w, float h) {
     int W = GetScreenWidth(), H = GetScreenHeight();
-    Rectangle r = {W / 2.0f - w / 2, H / 2.0f - h / 2 - 20, w, h};
+    w = fminf(w, W - 40.0f);
+    h = fminf(h, H - TOPBAR_H - 60.0f);
+    Rectangle r = {roundf(W / 2.0f - w / 2),
+                   roundf(TOPBAR_H + 6 + (H - TOPBAR_H - 6) / 2.0f - h / 2), w, h};
+    /* solid backing so the HUD underneath doesn't bleed through */
+    DrawRectangleRounded((Rectangle){r.x + 3, r.y + 3, r.width - 6, r.height - 6}, 0.06f, 6,
+                         (Color){24, 30, 50, 255});
     Panel(r);
 
-    /* ribbon title from the pixel pack */
-    Texture2D l = TexGet("ui/pixel/Thick outline/tile_0083.png"),
-              m = TexGet("ui/pixel/Thick outline/tile_0084.png"),
-              rr = TexGet("ui/pixel/Thick outline/tile_0085.png");
-    float tw = MeasureTextEx(UiFont(), title, 22, 1).x + 60;
-    float rx = r.x + r.width / 2 - tw / 2, ry = r.y - 18;
-    DrawTexturePro(l, (Rectangle){0, 0, 16, 16}, (Rectangle){rx, ry, 32, 32}, (Vector2){0}, 0,
-                   WHITE);
-    DrawTexturePro(m, (Rectangle){0, 0, 16, 16}, (Rectangle){rx + 32, ry, tw - 64, 32},
-                   (Vector2){0}, 0, WHITE);
-    DrawTexturePro(rr, (Rectangle){0, 0, 16, 16}, (Rectangle){rx + tw - 32, ry, 32, 32},
-                   (Vector2){0}, 0, WHITE);
-    TextBold(title, rx + 30, ry + 4, 22, WHITE);
+    /* title tab straddling the top edge */
+    float fs = 20, th = 38;
+    float tw = TextBoldW(title, fs);
+    Rectangle tab = {roundf(r.x + r.width / 2 - (tw + 48) / 2), r.y - th / 2, tw + 48, th};
+    DrawRectangleRounded((Rectangle){tab.x + 2, tab.y + 4, tab.width, tab.height}, 0.45f, 8,
+                         Fade(BLACK, 0.35f));
+    DrawRectangleRounded(tab, 0.45f, 8, (Color){178, 64, 54, 255});
+    DrawRectangleRounded((Rectangle){tab.x + 3, tab.y + 3, tab.width - 6, tab.height / 2 - 3},
+                         0.45f, 8, Fade(WHITE, 0.10f));
+    DrawRectangleRoundedLinesEx(tab, 0.45f, 8, 2.0f, COL_BORDER);
+    TextBold(title, tab.x + tab.width / 2 - tw / 2, tab.y + th / 2 - fs / 2 - 1, fs, WHITE);
 
-    if (IconButton((Rectangle){r.x + r.width - 50, r.y + 12, 36, 36}, Icon("cross"), false,
-                   "Close")) {
+    if (IconButton((Rectangle){r.x + r.width - 50, r.y + 14, 34, 34}, Icon("cross"), false,
+                   "Close (Esc)")) {
         s_window = W_NONE;
         PlaySfx(SFX_CLOSE);
     }
@@ -1431,19 +1763,17 @@ static void Slider(Rectangle r, float* v, float mn, float mx, const char* label,
 }
 
 static void StatsWindow(void) {
-    Rectangle r = WindowFrame("Town Hall Report", 780, 560);
-    float x = r.x + 24, y = r.y + 30;
+    Rectangle r = WindowFrame("Town Hall Report", 800, 540);
+    float x = r.x + 28, y = r.y + WIN_TOP + 18, w = r.width - 56;
     Economy* e = &G.eco;
-    Graph((Rectangle){x, y, 236, 120}, e->history, e->historyCount, COL_GOLD, "Treasury", true);
-    Graph((Rectangle){x + 248, y, 236, 120}, e->popHistory, e->historyCount, SKYBLUE, "Population",
-          false);
-    Graph((Rectangle){x + 496, y, 236, 120}, e->happyHistory, e->historyCount, LIME, "Happiness",
-          false);
-    y += 136;
-    Text(TextFormat("Yesterday: +%s income   -%s expenses", FmtMoney(e->incomeYesterday),
-                    FmtMoney(e->expensesYesterday)),
-         x, y, 17, COL_TEXT);
-    y += 24;
+    float gw = (w - 2 * 14) / 3;
+    Graph((Rectangle){x, y, gw, 120}, e->history, e->historyCount, COL_GOLD, "Treasury", true);
+    Graph((Rectangle){x + gw + 14, y, gw, 120}, e->popHistory, e->historyCount, SKYBLUE,
+          "Population", false);
+    Graph((Rectangle){x + 2 * (gw + 14), y, gw, 120}, e->happyHistory, e->historyCount, LIME,
+          "Happiness", false);
+    y += 138;
+
     int jobs = 0, filled = 0, unemployed = 0;
 
     for (int i = 0; i < G.buildingCount; i++) {
@@ -1466,52 +1796,99 @@ static void StatsWindow(void) {
         }
     }
 
-    Text(TextFormat("Jobs %d/%d filled   Unemployed %d   Housing %d/%d", filled, jobs, unemployed,
-                    e->population, e->housingTotal),
-         x, y, 17, COL_TEXT);
-    y += 24;
-    Text(TextFormat("Arrivals %d   Departures %d   Births %d   Deaths %d", e->arrivals,
-                    e->departures, e->births, e->deaths),
-         x, y, 17, COL_DIM);
-    y += 44;
+    /* key figures in a 3-column grid of label / value pairs */
+    const char* labels[9] = {
+        "Income yesterday", "Expenses yesterday", "Jobs filled", "Unemployed", "Housing",
+        "Arrivals",         "Departures",         "Births",      "Deaths"};
+    Color colors[9] = {COL_GOOD,
+                       COL_BAD,
+                       COL_TEXT,
+                       unemployed ? COL_GOLD : COL_TEXT,
+                       COL_TEXT,
+                       COL_TEXT,
+                       e->departures ? COL_BAD : COL_TEXT,
+                       COL_TEXT,
+                       COL_TEXT};
+    char values[9][32];
+    snprintf(values[0], 32, "+%s", FmtMoney(e->incomeYesterday));
+    snprintf(values[1], 32, "-%s", FmtMoney(e->expensesYesterday));
+    snprintf(values[2], 32, "%d / %d", filled, jobs);
+    snprintf(values[3], 32, "%d", unemployed);
+    snprintf(values[4], 32, "%d / %d", e->population, e->housingTotal);
+    snprintf(values[5], 32, "%d", e->arrivals);
+    snprintf(values[6], 32, "%d", e->departures);
+    snprintf(values[7], 32, "%d", e->births);
+    snprintf(values[8], 32, "%d", e->deaths);
+    float colW = (w - 2 * 24) / 3;
+
+    for (int i = 0; i < 9; i++) {
+        float fx = x + (i % 3) * (colW + 24), fy = y + (i / 3) * 24;
+        Text(labels[i], fx, fy, 15, COL_DIM);
+        Text(values[i], fx + colW - TextW(values[i], 16), fy, 16, colors[i]);
+    }
+
+    y += 3 * 24 + 36;
 
     float tax = e->taxRate * 100;
-    Slider((Rectangle){x, y, 330, 20}, &tax, 0, 30, "Tax rate", TextFormat("%d%%", (int)tax));
+    float sw = (w - 48) / 2;
+    Slider((Rectangle){x, y, sw, 20}, &tax, 0, 30, "Tax rate", TextFormat("%d%%", (int)tax));
     e->taxRate = roundf(tax) / 100.0f;
     float price = e->priceLevel;
-    Slider((Rectangle){x + 380, y, 330, 20}, &price, 0.5f, 2.0f, "Ticket prices",
+    Slider((Rectangle){x + sw + 48, y, sw, 20}, &price, 0.5f, 2.0f, "Ticket prices",
            TextFormat("x%.2f", price));
     e->priceLevel = roundf(price * 20) / 20.0f;
-    y += 40;
+    y += 32;
     Text("Higher taxes and prices = more money, but grumpier citizens.", x, y, 14, COL_DIM);
-    y += 30;
+    y += 34;
 
     /* medals & rank */
+    DrawLineEx((Vector2){x, y}, (Vector2){x + w, y}, 1, Fade(COL_BORDER, 0.3f));
+    y += 14;
     TextBold("Medals", x, y, 18, COL_GOLD);
     Texture2D rk = RankTex(TownRank());
-    DrawTextureEx(rk, (Vector2){x + 120, y - 12}, 0, 0.6f, WHITE);
-    Text(TextFormat("Rank: %s", RankName(TownRank())), x + 166, y + 2, 17, COL_GOLD);
-    y += 34;
+    float rkS = 26.0f / (rk.height ? rk.height : 26);
+    const char* rank = TextFormat("Rank: %s", RankName(TownRank()));
+    float rankW = TextW(rank, 16);
+    Text(rank, x + w - rankW, y + 2, 16, COL_GOLD);
+    DrawTextureEx(rk, (Vector2){x + w - rankW - 8 - rk.width * rkS, y - 4}, 0, rkS, WHITE);
+    y += 32;
+    float slot = w / 9;
 
     for (int i = 0; i < 9; i++) {
         bool got = e->medals & (1 << i);
         Texture2D m =
             TexGet(TextFormat("ui/medals/%s_medal%d.png", got ? "shaded" : "flat", i + 1));
-        Rectangle mr = {x + i * 80, y, 70, 96};
-        DrawTextureEx(m, (Vector2){mr.x + 14, mr.y}, 0, 1.0f, got ? WHITE : Fade(BLACK, 0.45f));
-
+        float maxH = r.y + r.height - 20 - y;
+        float ms = m.height ? fminf(1.0f, maxH / m.height) : 1;
+        Rectangle mr = {x + i * slot, y, slot, m.height * ms};
+        DrawTextureEx(m, (Vector2){mr.x + slot / 2 - m.width * ms / 2, mr.y}, 0, ms,
+                      got ? WHITE : Fade(BLACK, 0.45f));
         if (Hover(mr)) {
-            snprintf(G.ui.tooltip, sizeof G.ui.tooltip, "%s%s\n%s", MedalName(i),
-                     got ? " (earned!)" : "", MedalDesc(i));
-            G.ui.tooltipTimer = 0.1f;
+            SetTooltip(TextFormat("%s%s\n%s", MedalName(i), got ? " (earned!)" : "", MedalDesc(i)));
         }
     }
 }
 
 static void CitizensWindow(void) {
-    Rectangle r = WindowFrame("Citizens", 620, 520);
-    float x = r.x + 24, y = r.y + 34;
-    Rectangle list = {x, y, r.width - 48, r.height - 60};
+    Rectangle r = WindowFrame("Citizens", 720, 560);
+    float x = r.x + 28, w = r.width - 56;
+    Text("Unhappiest first. Click a row to inspect.", x, r.y + 22, 14, COL_DIM);
+
+    /* column layout: flag+mood | name | age | activity | mood % | wallet */
+    float colName = x + 56, colAge = x + w * 0.40f, colAct = x + w * 0.48f;
+    float colMood = x + w * 0.78f, colMoney = x + w;
+    float y = r.y + WIN_TOP + 20;
+    Text("Name", colName, y, 13, COL_DIM);
+    Text("Age", colAge, y, 13, COL_DIM);
+    Text("Doing", colAct, y, 13, COL_DIM);
+    Text("Mood", colMood, y, 13, COL_DIM);
+    Text("Wallet", colMoney - TextW("Wallet", 13), y, 13, COL_DIM);
+    y += 20;
+    DrawLineEx((Vector2){x, y}, (Vector2){x + w, y}, 1, Fade(COL_BORDER, 0.3f));
+    y += 6;
+
+    float rowH = 28;
+    Rectangle list = {x, y, w, r.y + r.height - 20 - y};
 
     if (Hover(list)) {
         s_citizenScroll -= GetMouseWheelMove() * 3;
@@ -1524,38 +1901,56 @@ static void CitizensWindow(void) {
             idx[n++] = i;
         }
     }
-    /* sort by happiness ascending so problems show first */
-    for (int i = 0; i < n; i++) {
-        for (int k = i + 1; k < n; k++) {
-            if (G.citizens[idx[k]].happiness < G.citizens[idx[i]].happiness) {
-                int t = idx[i];
-                idx[i] = idx[k];
-                idx[k] = t;
-            }
+    /* insertion sort by happiness ascending so problems show first */
+    for (int i = 1; i < n; i++) {
+        int v = idx[i], k = i - 1;
+
+        while (k >= 0 && G.citizens[idx[k]].happiness > G.citizens[v].happiness) {
+            idx[k + 1] = idx[k];
+            k--;
         }
+
+        idx[k + 1] = v;
     }
 
-    int rows = (int)(list.height / 26);
+    int rows = (int)(list.height / rowH);
+
+    if (rows < 1) {
+        rows = 1;
+    }
+
     s_citizenScroll = Clamp(s_citizenScroll, 0, (float)(n > rows ? n - rows : 0));
     int start = (int)s_citizenScroll;
-    Text("Unhappiest first. Click to inspect.", x, y - 26, 14, COL_DIM);
 
     for (int k = start; k < n && k < start + rows; k++) {
         Citizen* c = &G.citizens[idx[k]];
-        Rectangle rr = {x, y, list.width, 24};
+        Rectangle rr = {x - 6, y, w + 12, rowH - 2};
 
-        if (Hover(rr)) {
-            DrawRectangleRec(rr, Fade(WHITE, 0.08f));
+        if ((k - start) % 2) {
+            DrawRectangleRec(rr, Fade(WHITE, 0.03f));
         }
 
-        DrawTextureEx(FlagTex(c->flag), (Vector2){x + 2, y + 2}, 0, 0.3f, WHITE);
-        DrawTextureEx(EmoteTex(MoodEmote(c->happiness)), (Vector2){x + 26, y}, 0, 0.6f, WHITE);
-        Text(c->name, x + 50, y + 3, 16, COL_TEXT);
-        Text(TextFormat("%d", (int)c->age), x + 210, y + 3, 16, COL_DIM);
-        Text(ActivityName(c->act), x + 250, y + 3, 16, COL_DIM);
-        Text(TextFormat("%d%%", (int)c->happiness), x + 430, y + 3, 16,
+        if (Hover(rr)) {
+            DrawRectangleRec(rr, Fade(WHITE, 0.10f));
+        }
+
+        float ty = y + rowH / 2 - 9;
+        Texture2D fl = FlagTex(c->flag);
+        float fs = 18.0f / (fl.height ? fl.height : 18);
+        DrawTextureEx(fl, (Vector2){x, y + rowH / 2 - 10}, 0, fs, WHITE);
+        Texture2D mood = EmoteTex(MoodEmote(c->happiness));
+        float ms = 22.0f / (mood.height ? mood.height : 22);
+        DrawTextureEx(mood, (Vector2){x + 28, y + rowH / 2 - 12}, 0, ms, WHITE);
+        char buf[48];
+        Text(FitText(buf, sizeof buf, c->name, 16, colAge - colName - 10), colName, ty, 16,
+             COL_TEXT);
+        Text(TextFormat("%d", (int)c->age), colAge, ty, 16, COL_DIM);
+        Text(FitText(buf, sizeof buf, ActivityName(c->act), 16, colMood - colAct - 10), colAct, ty,
+             16, COL_DIM);
+        Text(TextFormat("%d%%", (int)c->happiness), colMood, ty, 16,
              c->happiness > 50 ? COL_GOOD : COL_BAD);
-        Text(FmtMoney(c->money), x + 490, y + 3, 16, COL_GOLD);
+        const char* money = FmtMoney(c->money);
+        Text(money, colMoney - TextW(money, 16), ty, 16, COL_GOLD);
 
         if (Clicked(rr)) {
             G.ui.selectedCitizen = idx[k];
@@ -1563,29 +1958,34 @@ static void CitizensWindow(void) {
 
             if (c->state != CS_HOME && c->state != CS_INSIDE) {
                 CameraFocus(c->pos);
-            } else if (c->target >= 0) {
+            } else if (c->target >= 0 && c->target < G.buildingCount) {
                 CameraFocus(BuildingCenter(&G.buildings[c->target]));
             }
 
             s_window = W_NONE;
         }
 
-        y += 26;
+        y += rowH;
     }
 
     if (n == 0) {
-        Text("Nobody lives here yet. Build some houses!", x, y, 18, COL_DIM);
+        Text("Nobody lives here yet. Build some houses!", x, y + 10, 18, COL_DIM);
+    } else if (n > rows) {
+        const char* info =
+            TextFormat("%d-%d of %d  (scroll)", start + 1, start + rows < n ? start + rows : n, n);
+        Text(info, r.x + r.width - 64 - TextW(info, 13), r.y + 22, 13, COL_DIM);
     }
 }
 
 static void LogWindow(void) {
-    Rectangle r = WindowFrame("Town Chronicle", 640, 480);
-    float x = r.x + 24, y = r.y + 34;
-    int rows = (int)((r.height - 60) / 22);
+    Rectangle r = WindowFrame("Town Chronicle", 700, 520);
+    float x = r.x + 28, y = r.y + WIN_TOP + 16, w = r.width - 56;
+    int rows = (int)((r.y + r.height - 20 - y) / 24);
 
     for (int i = G.logCount - 1, k = 0; i >= 0 && k < rows; i--, k++) {
-        Text(G.log[i], x, y, 16, k == 0 ? COL_TEXT : COL_DIM);
-        y += 22;
+        char buf[sizeof G.log[0]];
+        Text(FitText(buf, sizeof buf, G.log[i], 16, w), x, y, 16, k == 0 ? COL_TEXT : COL_DIM);
+        y += 24;
     }
 
     if (G.logCount == 0) {
@@ -1593,85 +1993,93 @@ static void LogWindow(void) {
     }
 }
 
-static void KeyRow(float x, float y, const char* key, const char* what) {
+static void KeyRow(float x, float y, float w, const char* key, const char* what) {
     Texture2D t = TexGet(TextFormat("ui/prompts/%s.png", key));
+    float iconW = 30;
 
     if (t.id) {
-        DrawTextureEx(t, (Vector2){x, y - 6}, 0, 0.5f, WHITE);
+        float s = iconW / fmaxf(t.width, t.height);
+        DrawTextureEx(t, (Vector2){x, y + 13 - t.height * s / 2}, 0, s, WHITE);
     } else {
-        Text(key, x, y, 16, COL_GOLD);
+        Text(key, x, y + 4, 16, COL_GOLD);
     }
 
-    Text(what, x + 40, y, 16, COL_TEXT);
+    char buf[64];
+    Text(FitText(buf, sizeof buf, what, 16, w - iconW - 12), x + iconW + 12, y + 5, 16, COL_TEXT);
 }
 
 static void HelpWindow(void) {
-    Rectangle r = WindowFrame("How to play", 760, 540);
-    float x = r.x + 30, y = r.y + 40;
-    TextWrap(
-        "Build homes and roads, then give your citizens food, fun, shops and "
-        "nature. "
-        "Every citizen has needs, two personality traits, friends and feelings. "
-        "Happy towns attract newcomers and tourists; "
-        "miserable citizens move away. Unlock bigger attractions as you grow!",
-        (Rectangle){x, y, r.width - 60, 80}, 16, COL_DIM);
-    y += 86;
-    float c2 = x + 360;
-    KeyRow(x, y, "keyboard_w", "W A S D / arrows: pan camera");
-    KeyRow(c2, y, "keyboard_q", "Q / E: rotate camera");
-    y += 34;
-    KeyRow(x, y, "mouse_scroll", "Wheel: zoom");
-    KeyRow(c2, y, "mouse_right", "Right-drag: pan  /  cancel tool");
-    y += 34;
-    KeyRow(x, y, "mouse_left", "Click: select / build / drag roads");
-    KeyRow(c2, y, "keyboard_r", "R: rotate building");
-    y += 34;
-    KeyRow(x, y, "keyboard_space", "Space: pause");
-    KeyRow(c2, y, "keyboard_1", "1 2 3: game speed");
-    y += 34;
-    KeyRow(x, y, "keyboard_b", "B: bulldoze tool");
-    KeyRow(c2, y, "keyboard_o", "O: data overlays");
-    y += 34;
-    KeyRow(x, y, "keyboard_tab", "Tab: stats & medals");
-    KeyRow(c2, y, "keyboard_c", "C: citizens list");
-    y += 34;
-    KeyRow(x, y, "keyboard_f5", "F5 / F9: quick save / load");
-    KeyRow(c2, y, "keyboard_f2", "F2: toggle shadows");
-    y += 34;
-    KeyRow(x, y, "keyboard_h", "H: jump to town hall");
-    KeyRow(c2, y, "keyboard_escape", "Esc: menu / cancel");
-    y += 44;
-    TextWrap(
-        "Tips: buildings need a road or path touching their entrance (yellow "
-        "arrow). Factories pollute - keep them away "
-        "from homes. Trash bins stop litter near food stalls. Fire stations, "
-        "clinics and police make people feel safe. "
-        "The Catalog tab lets you place ANY model from every asset pack as "
-        "decoration.",
-        (Rectangle){x, y, r.width - 60, 120}, 15, COL_DIM);
+    static const char* intro =
+        "Build homes and roads, then give your citizens food, fun, shops and nature. Every "
+        "citizen has needs, two personality traits, friends and feelings. Happy towns attract "
+        "newcomers and tourists; miserable citizens move away. Unlock bigger attractions as you "
+        "grow!";
+    static const char* tips =
+        "Tips: buildings need a road or path touching their entrance (yellow arrow). Factories "
+        "pollute - keep them away from homes. Trash bins stop litter near food stalls. Fire "
+        "stations, clinics and police make people feel safe. The Catalog tab lets you place ANY "
+        "model from every asset pack as decoration.";
+    static const char* keys[][2] = {
+        {"keyboard_w", "WASD / arrows: pan camera"},
+        {"keyboard_q", "Q / E: rotate camera"},
+        {"mouse_scroll", "Wheel: zoom"},
+        {"mouse_right", "Right-drag: pan / cancel tool"},
+        {"mouse_left", "Click: select, build, drag roads"},
+        {"keyboard_r", "R: rotate building"},
+        {"keyboard_space", "Space: pause"},
+        {"keyboard_1", "1 2 3: game speed"},
+        {"keyboard_b", "B: bulldoze tool"},
+        {"keyboard_o", "O: data overlays"},
+        {"keyboard_tab", "Tab: stats & medals"},
+        {"keyboard_c", "C: citizens list"},
+        {"keyboard_f5", "F5 / F9: quick save / load"},
+        {"keyboard_f2", "F2: toggle shadows"},
+        {"keyboard_h", "H: jump to town hall"},
+        {"keyboard_escape", "Esc: menu / cancel"},
+    };
+    int keyCount = (int)(sizeof keys / sizeof keys[0]);
+    float winW = fminf(820, GetScreenWidth() - 40.0f), w = winW - 64;
+    float rowH = 34;
+    float introH = TextWrapHeight(intro, w, 16), tipsH = TextWrapHeight(tips, w, 15);
+    float h = WIN_TOP + 16 + introH + 14 + (keyCount / 2) * rowH + 16 + tipsH + 24;
+
+    Rectangle r = WindowFrame("How to play", winW, h);
+    float x = r.x + 32, y = r.y + WIN_TOP + 16;
+    y += TextWrap(intro, (Rectangle){x, y, w, introH}, 16, COL_DIM) + 14;
+    float colW = (w - 24) / 2;
+
+    for (int i = 0; i < keyCount; i++) {
+        KeyRow(x + (i % 2) * (colW + 24), y + (i / 2) * rowH, colW, keys[i][0], keys[i][1]);
+    }
+
+    y += (keyCount / 2) * rowH + 16;
+    DrawLineEx((Vector2){x, y - 8}, (Vector2){x + w, y - 8}, 1, Fade(COL_BORDER, 0.3f));
+    TextWrap(tips, (Rectangle){x, y, w, r.y + r.height - y}, 15, COL_DIM);
 }
 
 static void MenuWindow(void) {
-    Rectangle r = WindowFrame("Menu", 380, 524);
-    float x = r.x + 40, y = r.y + 40, w = r.width - 80;
+    Rectangle r = WindowFrame("Menu", 400, WIN_TOP + 16 + 8 * 52 + 14);
+    float x = r.x + 44, y = r.y + WIN_TOP + 16, w = r.width - 88, bh = 44, step = 52;
 
-    if (Button((Rectangle){x, y, w, 44}, "Resume", Icon("forward"), false, NULL)) {
+    if (Button((Rectangle){x, y, w, bh}, "Resume", Icon("right"), false, NULL)) {
         s_window = W_NONE;
     }
 
-    y += 54;
+    y += step;
 
-    if (Button((Rectangle){x, y, w, 44}, "Save game", Icon("save"), false, "Quick save (F5)")) {
+    if (Button((Rectangle){x, y, w, bh}, "Save game", Icon("save"), false, "Quick save (F5)")) {
         if (SaveGame("tinytopia.sav")) {
             Notify("Game saved.", EMO_STAR, LIME, -1, -1);
+        } else {
+            Notify("Could not save the game!", EMO_EXCLAIM, RED, -1, -1);
         }
 
         s_window = W_NONE;
     }
 
-    y += 54;
+    y += step;
 
-    if (Button((Rectangle){x, y, w, 44}, "Load game", Icon("import"), false, "Quick load (F9)")) {
+    if (Button((Rectangle){x, y, w, bh}, "Load game", Icon("import"), false, "Quick load (F9)")) {
         if (LoadGame("tinytopia.sav")) {
             Notify("Game loaded.", EMO_STAR, LIME, -1, -1);
         } else {
@@ -1681,39 +2089,37 @@ static void MenuWindow(void) {
         s_window = W_NONE;
     }
 
-    y += 54;
+    y += step;
 
-    if (Button((Rectangle){x, y, w, 44}, G.settings.shadows ? "Shadows: on" : "Shadows: off",
+    if (Button((Rectangle){x, y, w, bh}, G.settings.shadows ? "Shadows: on" : "Shadows: off",
                Icon("contrast"), G.settings.shadows, "Toggle shadows (F2)")) {
         G.settings.shadows = !G.settings.shadows;
     }
 
-    y += 54;
+    y += step;
 
-    if (Button((Rectangle){x, y, w, 44}, G.settings.postfx ? "Effects: high" : "Effects: low",
+    if (Button((Rectangle){x, y, w, bh}, G.settings.postfx ? "Effects: high" : "Effects: low",
                Icon("star"), G.settings.postfx, "Bloom, filmic tonemapping, anti-aliasing (F3)")) {
         G.settings.postfx = !G.settings.postfx;
     }
 
-    y += 54;
+    y += step;
 
-    if (Button((Rectangle){x, y, w, 44}, G.settings.sfxVol > 0 ? "Sound: on" : "Sound: off",
+    if (Button((Rectangle){x, y, w, bh}, G.settings.sfxVol > 0 ? "Sound: on" : "Sound: off",
                Icon(G.settings.sfxVol > 0 ? "audioOn" : "audioOff"), G.settings.sfxVol > 0, NULL)) {
         G.settings.sfxVol = G.settings.sfxVol > 0 ? 0 : 0.7f;
     }
 
-    y += 54;
+    y += step;
 
-    if (Button((Rectangle){x, y, w, 44}, "Title screen", Icon("home"), false, NULL)) {
-        {
-            s_window = W_NONE;
-            G.screen = SCREEN_TITLE;
-        }
+    if (Button((Rectangle){x, y, w, bh}, "Title screen", Icon("home"), false, NULL)) {
+        s_window = W_NONE;
+        G.screen = SCREEN_TITLE;
     }
 
-    y += 54;
+    y += step;
 
-    if (Button((Rectangle){x, y, w, 44}, "Quit", Icon("power"), false, NULL)) {
+    if (Button((Rectangle){x, y, w, bh}, "Quit", Icon("power"), false, NULL)) {
         G.requestQuit = true;
     }
 }
@@ -1828,45 +2234,63 @@ void UiUpdate(void) {
     }
 
     if (IsKeyPressed(KEY_B)) {
-        G.ui.tool = TOOL_BULLDOZE;
+        SelectTool(TOOL_BULLDOZE, -1);
         G.ui.tab = CAT_ROADS;
     }
 
-    if (IsKeyPressed(KEY_ESCAPE) && G.ui.tool == TOOL_SELECT) {
-        if (G.ui.selectedBuilding >= 0 || G.ui.selectedCitizen >= 0) {
+    if (IsKeyPressed(KEY_ESCAPE)) {
+        /* Esc closes an open window, otherwise clears the selection or opens the menu.
+         * An active build tool is cancelled by BuildUpdate. */
+        if (s_window != W_NONE) {
+            s_window = W_NONE;
+            PlaySfx(SFX_CLOSE);
+        } else if (G.ui.tool != TOOL_SELECT) {
+            /* handled by BuildUpdate */
+        } else if (G.ui.selectedBuilding >= 0 || G.ui.selectedCitizen >= 0) {
             G.ui.selectedBuilding = G.ui.selectedCitizen = -1;
+            s_followCitizen = false;
         } else {
-            s_window = s_window == W_MENU ? W_NONE : W_MENU;
+            s_window = W_MENU;
+            PlaySfx(SFX_OPEN);
         }
     }
 
     if (IsKeyPressed(KEY_H)) {
-        for (int i = 0; i < G.buildingCount; i++) {
-            if (G.buildings[i].alive && strcmp(DEFS[G.buildings[i].def].id, "townhall") == 0) {
-                CameraFocus(BuildingCenter(&G.buildings[i]));
-            }
-        }
+        FocusTownHall();
     }
 }
 
 void UiDraw(void) {
     s_overNext = false;
     s_clickConsumed = false;
+    bool modal = s_window != W_NONE;
+
+    /* HUD: inert while a modal window is open */
+    s_inputBlocked = modal;
     TopBar();
     Notes();
     Toolbar();
-    Minimap();
+    float minimapTop = GetScreenHeight() - MINIMAP_SZ - 6.0f;
+
+    if (s_inspectorBottom <= minimapTop - 4) {
+        Minimap();
+    }
+
     CameraPad();
+    s_inspectorBottom = 0;
 
     if (G.ui.selectedCitizen >= 0) {
         CitizenInspector();
+        EndScissorMode();
     } else if (G.ui.selectedBuilding >= 0) {
         BuildingInspector();
+        EndScissorMode();
     }
 
-    if (s_window != W_NONE) {
-        DrawRectangle(0, 0, GetScreenWidth(), GetScreenHeight(), Fade(BLACK, 0.35f));
-        Claim((Rectangle){0, 0, (float)GetScreenWidth(), (float)GetScreenHeight()});
+    s_inputBlocked = false;
+
+    if (modal) {
+        DrawRectangle(0, 0, GetScreenWidth(), GetScreenHeight(), Fade(BLACK, 0.45f));
 
         switch (s_window) {
             case W_STATS:
@@ -1885,6 +2309,8 @@ void UiDraw(void) {
                 MenuWindow();
                 break;
         }
+        /* the whole screen belongs to the window: no world clicks behind it */
+        s_overNext = true;
     }
 
     if (G.ui.tool == TOOL_BUILD && G.ui.hoverX >= 0 && !G.ui.hoverValid && BuildReason()[0] &&
@@ -1895,12 +2321,16 @@ void UiDraw(void) {
 
     if (G.eco.speed == 0) {
         const char* p = "PAUSED";
-        float w = MeasureTextEx(UiFont(), p, 28, 1).x;
-        TextBold(p, GetScreenWidth() / 2.0f - w / 2, 80, 28, COL_GOLD);
+        float w = TextBoldW(p, 24);
+        Rectangle pr = {GetScreenWidth() / 2.0f - w / 2 - 18, TOPBAR_H + 14, w + 36, 38};
+        DrawRectangleRounded(pr, 0.5f, 8, (Color){20, 24, 38, 220});
+        DrawRectangleRoundedLinesEx(pr, 0.5f, 8, 1.5f, COL_BORDER);
+        TextBold(p, pr.x + 18, pr.y + 7, 24, COL_GOLD);
     }
 
     if (G.settings.showFps) {
-        Text(TextFormat("%d fps", GetFPS()), GetScreenWidth() - 80.0f, 72, 16, COL_DIM);
+        float py = GetScreenHeight() - TOOLBAR_H - 6 - 12 - 96 - 26.0f;
+        Text(TextFormat("%d fps", GetFPS()), 18, py, 14, COL_DIM);
     }
 
     Tooltip();
@@ -1922,26 +2352,26 @@ void UiDrawTitle(void) {
     RenderSkyOnly((int)(s_titleT / 20) % 2 ? 4 : 3, s_titleT * 0.05f);
     DrawRectangleGradientV(0, 0, W, H, Fade(BLACK, 0.0f), Fade(BLACK, 0.55f));
 
-    /* logo ribbon */
+    /* logo plate */
     const char* title = "TINYTOPIA";
     float fs = 72;
     float tw = MeasureTextEx(UiFont(), title, fs, 2).x;
-    float rw = tw + 160, rx = W / 2.0f - rw / 2, ry = H * 0.14f;
-    Texture2D l = TexGet("ui/pixel/Thick outline/tile_0083.png"),
-              m = TexGet("ui/pixel/Thick outline/tile_0084.png"),
-              r = TexGet("ui/pixel/Thick outline/tile_0085.png");
-    DrawTexturePro(l, (Rectangle){0, 0, 16, 16}, (Rectangle){rx, ry, 96, 96}, (Vector2){0}, 0,
-                   WHITE);
-    DrawTexturePro(m, (Rectangle){0, 0, 16, 16}, (Rectangle){rx + 96, ry, rw - 192, 96},
-                   (Vector2){0}, 0, WHITE);
-    DrawTexturePro(r, (Rectangle){0, 0, 16, 16}, (Rectangle){rx + rw - 96, ry, 96, 96},
-                   (Vector2){0}, 0, WHITE);
     float bob = sinf(s_titleT * 2) * 4;
-    DrawTextEx(UiFont(), title, (Vector2){W / 2.0f - tw / 2 + 4, ry + 10 + 4 + bob}, fs, 2,
-               Fade(BLACK, 0.5f));
-    DrawTextEx(UiFont(), title, (Vector2){W / 2.0f - tw / 2, ry + 10 + bob}, fs, 2, WHITE);
+    Rectangle plate = {W / 2.0f - (tw + 96) / 2, H * 0.12f + bob, tw + 96, 104};
+    DrawRectangleRounded((Rectangle){plate.x + 4, plate.y + 8, plate.width, plate.height}, 0.3f, 10,
+                         Fade(BLACK, 0.4f));
+    DrawRectangleRounded(plate, 0.3f, 10, (Color){178, 64, 54, 255});
+    DrawRectangleRounded(
+        (Rectangle){plate.x + 6, plate.y + 6, plate.width - 12, plate.height / 2 - 6}, 0.3f, 10,
+        Fade(WHITE, 0.10f));
+    DrawRectangleRoundedLinesEx(plate, 0.3f, 10, 3.0f, COL_BORDER);
+    float ty = plate.y + plate.height / 2 - fs / 2;
+    DrawTextEx(UiFont(), title, (Vector2){W / 2.0f - tw / 2 + 4, ty + 5}, fs, 2,
+               Fade(BLACK, 0.45f));
+    DrawTextEx(UiFont(), title, (Vector2){W / 2.0f - tw / 2, ty}, fs, 2, WHITE);
+    float ry = plate.y - bob;
     const char* sub = "a cosy town & theme park tycoon";
-    Text(sub, W / 2.0f - TextW(sub, 22) / 2, ry + 110, 22, COL_GOLD);
+    Text(sub, W / 2.0f - TextW(sub, 22) / 2, ry + 124, 22, COL_GOLD);
 
     /* new game card */
     Rectangle card = {W / 2.0f - 230, H * 0.42f, 460, 300};
@@ -1977,7 +2407,8 @@ void UiDrawTitle(void) {
         key = GetCharPressed();
     }
 
-    if (IsKeyPressed(KEY_BACKSPACE) && strlen(G.titleName) > 0) {
+    if ((IsKeyPressed(KEY_BACKSPACE) || IsKeyPressedRepeat(KEY_BACKSPACE)) &&
+        strlen(G.titleName) > 0) {
         G.titleName[strlen(G.titleName) - 1] = 0;
     }
 
@@ -2040,14 +2471,21 @@ void UiDrawTitle(void) {
         Text(labels[i], bx + i * 120 + 60 - TextW(labels[i], 15) / 2, H - 56.0f, 15, COL_DIM);
     }
 
-    Texture2D enter = TexGet("ui/prompts-1bit/tile_0135.png");
-
-    if (enter.id) {
+    Texture2D enter = TexGet("ui/prompts/keyboard_enter.png");
+    {
+        const char* hint = "Press Enter for a new town";
         float a = 0.55f + 0.45f * sinf(s_titleT * 3);
-        DrawTextureEx(enter, (Vector2){W / 2.0f - 90, card.y + card.height + 18}, 0, 2.0f,
-                      Fade(WHITE, a));
-        Text("press Enter for a new town", W / 2.0f - 52, card.y + card.height + 24, 16,
-             Fade(COL_TEXT, a));
+        float ks = enter.id ? 32.0f / fmaxf(enter.width, enter.height) : 0;
+        float kw = enter.id ? enter.width * ks + 10 : 0;
+        float hw = kw + TextW(hint, 16);
+        float hx = W / 2.0f - hw / 2, hy = card.y + card.height + 22;
+
+        if (enter.id) {
+            DrawTextureEx(enter, (Vector2){hx, hy + 8 - enter.height * ks / 2}, 0, ks,
+                          Fade(WHITE, a));
+        }
+
+        Text(hint, hx + kw, hy, 16, Fade(COL_TEXT, a));
     }
 
     Text("Made with raylib + Kenney assets (CC0)", 12, H - 26.0f, 14, Fade(COL_DIM, 0.8f));

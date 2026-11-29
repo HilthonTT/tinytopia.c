@@ -252,6 +252,42 @@ Font UiFontNarrow(void) {
     return s_fontNarrow;
 }
 
+/*
+ * The Kenney Future fonts report a much wider advance than the glyphs
+ * (the Narrow cut shares the advances of the regular one), which makes
+ * small UI text look letter-spaced and overflow its boxes. Clamp each
+ * glyph's advance to its ink width plus a small, size-relative gap.
+ */
+static void TightenFont(Font* f, float gapRatio) {
+    if (f->glyphs == NULL || f->recs == NULL || f->texture.id == GetFontDefault().texture.id) {
+        return;
+    }
+
+    int gap = (int)(f->baseSize * gapRatio + 0.5f);
+
+    for (int i = 0; i < f->glyphCount; i++) {
+        int ink = f->glyphs[i].offsetX + (int)f->recs[i].width;
+
+        if (f->glyphs[i].value == ' ' || ink <= 0) {
+            continue;
+        }
+
+        if (f->glyphs[i].advanceX > ink + gap) {
+            f->glyphs[i].advanceX = ink + gap;
+        }
+    }
+}
+
+/* Text is drawn well below the atlas size, so mipmaps keep it crisp. */
+static void PrepareFontTexture(Font* f) {
+    if (f->texture.id == GetFontDefault().texture.id) {
+        return;
+    }
+
+    GenTextureMipmaps(&f->texture);
+    SetTextureFilter(f->texture, TEXTURE_FILTER_TRILINEAR);
+}
+
 /* ---------------- init ---------------- */
 void AssetsInit(void) {
     FindBase();
@@ -268,8 +304,17 @@ void AssetsInit(void) {
         s_fontNarrow = s_font;
     }
 
-    SetTextureFilter(s_font.texture, TEXTURE_FILTER_BILINEAR);
-    SetTextureFilter(s_fontNarrow.texture, TEXTURE_FILTER_BILINEAR);
+    TightenFont(&s_font, 0.12f);
+
+    if (s_fontNarrow.glyphs != s_font.glyphs) {
+        TightenFont(&s_fontNarrow, 0.10f);
+    }
+
+    PrepareFontTexture(&s_font);
+
+    if (s_fontNarrow.texture.id != s_font.texture.id) {
+        PrepareFontTexture(&s_fontNarrow);
+    }
 
     s_lit = LoadShaderVariant("lit.vs", "lit.fs", false);
     s_litSkinned = LoadShaderVariant("lit.vs", "lit.fs", true);

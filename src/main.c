@@ -3,6 +3,7 @@
  *
  *   tinytopia [--demo] [--hour H] [--season S] [--screenshot FRAMES FILE]
  *             [--cam X Z DIST YAW] [--select-citizen] [--no-shadows]
+ *             [--size W H] [--window N] [--tab N] [--simulate-days D]
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -12,7 +13,7 @@
 
 int main(int argc, char** argv) {
     bool demo = false, selectCitizen = false, noShadows = false, msaa = false, noPost = false;
-    int shotFrames = 0, selectBuilding = -1, window = -1;
+    int shotFrames = 0, selectBuilding = -1, window = -1, winW = 1440, winH = 860;
     const char* shotFile = NULL;
     float hour = -1, camX = -1, camZ = -1, camDist = -1, camYaw = -1000;
     int season = -1, speed = -1, tab = -1;
@@ -53,6 +54,9 @@ int main(int argc, char** argv) {
         } else if (!strcmp(argv[i], "--screenshot") && i + 2 < argc) {
             shotFrames = atoi(argv[++i]);
             shotFile = argv[++i];
+        } else if (!strcmp(argv[i], "--size") && i + 2 < argc) {
+            winW = atoi(argv[++i]);
+            winH = atoi(argv[++i]);
         } else if (!strcmp(argv[i], "--cam") && i + 4 < argc) {
             camX = (float)atof(argv[++i]);
             camZ = (float)atof(argv[++i]);
@@ -63,7 +67,7 @@ int main(int argc, char** argv) {
 
     SetTraceLogLevel(LOG_ERROR);
     SetConfigFlags(FLAG_WINDOW_RESIZABLE | FLAG_VSYNC_HINT | (msaa ? FLAG_MSAA_4X_HINT : 0));
-    InitWindow(1440, 860, GAME_TITLE);
+    InitWindow(winW < 1100 ? 1100 : winW, winH < 700 ? 700 : winH, GAME_TITLE);
     SetWindowMinSize(1100, 700);
     SetExitKey(KEY_NULL);
     SetTargetFPS(60);
