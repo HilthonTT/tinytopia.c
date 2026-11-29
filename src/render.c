@@ -1560,8 +1560,11 @@ void RenderWorld(void) {
         PostProcess(&env);
     }
 
-    DrawOverlays2D();
-    FxDraw2D();
+    /* --no-ui also hides the floating emotes, status icons and money pops */
+    if (!G.settings.hideUi) {
+        DrawOverlays2D();
+        FxDraw2D();
+    }
 }
 
 Ray MouseRay(void) {

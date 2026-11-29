@@ -109,6 +109,8 @@ and sounds. The raw zips are git-ignored because their contents already live in 
 --hour H, --season S   set the time of day (0-24) and season (0 spring .. 3 winter)
 --simulate-days D      fast-forward the simulation, printing a daily report (balancing / testing)
 --screenshot N FILE    run N frames, save a screenshot and quit
+--size W H             window size (minimum 1100 x 700)
+--no-ui                hide the HUD and floating labels (clean screenshots)
 --save FILE / --load FILE   save after start-up / load a save file
 ```
 

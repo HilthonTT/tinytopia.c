@@ -447,5 +447,8 @@ void GameUpdate(float dt) {
 
 void GameDraw(void) {
     RenderWorld();
-    UiDraw();
+
+    if (!G.settings.hideUi) {
+        UiDraw();
+    }
 }

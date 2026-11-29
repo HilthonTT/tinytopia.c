@@ -385,6 +385,7 @@ typedef struct {
     bool shadows;
     bool postfx;
     bool showFps;
+    bool hideUi; /* --no-ui: world only, no HUD or floating labels (screenshots) */
     float musicVol, sfxVol;
     bool autosave;
 } Settings;

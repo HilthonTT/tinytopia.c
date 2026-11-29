@@ -3,7 +3,7 @@
  *
  *   tinytopia [--demo] [--hour H] [--season S] [--screenshot FRAMES FILE]
  *             [--cam X Z DIST YAW] [--select-citizen] [--no-shadows]
- *             [--size W H] [--window N] [--tab N] [--simulate-days D]
+ *             [--size W H] [--window N] [--tab N] [--simulate-days D] [--no-ui]
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -12,7 +12,8 @@
 #include "game.h"
 
 int main(int argc, char** argv) {
-    bool demo = false, selectCitizen = false, noShadows = false, msaa = false, noPost = false;
+    bool demo = false, selectCitizen = false, noShadows = false, msaa = false, noPost = false,
+         noUi = false;
     int shotFrames = 0, selectBuilding = -1, window = -1, winW = 1440, winH = 860;
     const char* shotFile = NULL;
     float hour = -1, camX = -1, camZ = -1, camDist = -1, camYaw = -1000;
@@ -39,6 +40,8 @@ int main(int argc, char** argv) {
             window = atoi(argv[++i]);
         } else if (!strcmp(argv[i], "--no-shadows")) {
             noShadows = true;
+        } else if (!strcmp(argv[i], "--no-ui")) {
+            noUi = true;
         } else if (!strcmp(argv[i], "--no-post")) {
             noPost = true;
         } else if (!strcmp(argv[i], "--msaa")) {
@@ -74,6 +77,7 @@ int main(int argc, char** argv) {
 
     G.settings.shadows = !noShadows;
     G.settings.postfx = !noPost;
+    G.settings.hideUi = noUi;
     G.settings.sfxVol = 0.7f;
     G.settings.musicVol = 0.5f;
     G.settings.showFps = shotFile == NULL;
