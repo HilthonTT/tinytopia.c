@@ -9,7 +9,7 @@
 #include "game.h"
 
 #define SAVE_MAGIC   0x504F5454u /* "TTOP" */
-#define SAVE_VERSION 2           /* 2: town requests */
+#define SAVE_VERSION 3           /* 2: town requests, 3: policies */
 
 static void WStr(FILE* f, const char* s) {
     int n = (int)strlen(s);
@@ -79,6 +79,7 @@ bool SaveGame(const char* path) {
     fwrite(&G.logCount, 4, 1, f);
     fwrite(G.log, sizeof(G.log), 1, f);
     fwrite(&G.town, sizeof(G.town), 1, f);
+    fwrite(&G.policies, sizeof(G.policies), 1, f);
     bool ok = !ferror(f);
 
     if (fclose(f) != 0) {
@@ -513,6 +514,13 @@ bool LoadGame(const char* path) {
     if (ver >= 2 && fread(&G.town, sizeof(G.town), 1, f) != 1) {
         RequestsReset();
     }
+
+    /* version 3 adds policies; older saves start with none (GameNew cleared them) */
+    if (ver >= 3 && fread(&G.policies, sizeof(G.policies), 1, f) != 1) {
+        G.policies = 0;
+    }
+
+    G.policies &= (1u << POLICY_COUNT) - 1;
 
     fclose(f);
 

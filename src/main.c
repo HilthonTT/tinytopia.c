@@ -4,6 +4,7 @@
  *   tinytopia [--demo] [--hour H] [--season S] [--screenshot FRAMES FILE]
  *             [--cam X Z DIST YAW] [--select-citizen] [--no-shadows]
  *             [--size W H] [--window N] [--tab N] [--simulate-days D] [--no-ui]
+ *             [--policies MASK]
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -17,7 +18,7 @@ int main(int argc, char** argv) {
     int shotFrames = 0, selectBuilding = -1, window = -1, winW = 1440, winH = 860;
     const char* shotFile = NULL;
     float hour = -1, camX = -1, camZ = -1, camDist = -1, camYaw = -1000;
-    int season = -1, speed = -1, tab = -1;
+    int season = -1, speed = -1, tab = -1, policies = -1;
     float simDays = 0;
     const char *buildId = NULL, *saveFile = NULL, *loadFile = NULL;
 
@@ -30,6 +31,8 @@ int main(int argc, char** argv) {
             season = atoi(argv[++i]);
         } else if (!strcmp(argv[i], "--speed") && i + 1 < argc) {
             speed = atoi(argv[++i]);
+        } else if (!strcmp(argv[i], "--policies") && i + 1 < argc) {
+            policies = atoi(argv[++i]);
         } else if (!strcmp(argv[i], "--tab") && i + 1 < argc) {
             tab = atoi(argv[++i]);
         } else if (!strcmp(argv[i], "--select-citizen")) {
@@ -113,6 +116,11 @@ int main(int argc, char** argv) {
 
     if (speed >= 0) {
         G.eco.speed = speed;
+    }
+
+    if (policies >= 0) {
+        G.policies = (unsigned)policies & ((1u << POLICY_COUNT) - 1);
+        WorldUpdateFields();
     }
 
     if (tab >= 0) {

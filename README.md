@@ -33,6 +33,12 @@ bags and leave.
   Halloween zombies, festive winters with snow, and illness (clinics heal).
 - **Town requests.** Residents ask for what the town lacks ("We're hungry! Build another place to eat."),
   each with a deadline. Meet them for cash, a mood boost and a streak bonus; miss them and people grumble.
+- **Variety matters.** Citizens remember where they have been. The same food stall or playground every
+  day gets dull ("Playground again? Same old, same old."), restores less and pushes them to look for
+  something new, so a town thrives on a mix of places, not more copies of one.
+- **Town policies.** Street Sweepers, Neighbourhood Watch, Tourism Campaign, Community Festivals and a
+  Clean Air Act: programmes with a daily cost that grows with your population, so a rich town has
+  something to spend on, and a broke one loses them.
 - **Progression.** Town ranks from Hamlet to Megalopolis, 9 medals with cash rewards, and buildings that
   unlock as your population grows. Growth needs jobs as well as homes.
 - **Atmosphere.** HDR linear lighting with soft, hardware-filtered shadows from the sun and moon, contact
@@ -94,7 +100,7 @@ and sounds. The raw zips are git-ignored because their contents already live in 
 | `Space`, `1` `2` `3` | Pause, game speed |
 | `B` | Bulldoze |
 | `O` | Cycle data overlays |
-| `Tab` / `C` / `L` / `F1` | Stats & medals / citizens / chronicle / help |
+| `Tab` / `C` / `L` / `P` / `F1` | Stats & medals / citizens / chronicle / policies / help |
 | `H` | Jump to the town hall |
 | `F2` | Toggle shadows |
 | `F3` | Toggle post effects (bloom, tonemapping, anti-aliasing) |
@@ -110,6 +116,7 @@ and sounds. The raw zips are git-ignored because their contents already live in 
 --msaa                 enable 4x MSAA
 --hour H, --season S   set the time of day (0-24) and season (0 spring .. 3 winter)
 --simulate-days D      fast-forward the simulation, printing a daily report (balancing / testing)
+--policies MASK        start with these policies enacted (bit 0 sweepers .. bit 4 clean air)
 --screenshot N FILE    run N frames, save a screenshot and quit
 --size W H             window size (minimum 1100 x 700)
 --no-ui                hide the HUD and floating labels (clean screenshots)

@@ -33,7 +33,8 @@ enum {
     W_CITIZENS,
     W_LOG,
     W_HELP,
-    W_MENU
+    W_MENU,
+    W_POLICIES
 };
 
 /* ------------------------------------------------------------------ */
@@ -629,11 +630,12 @@ static void TopBar(void) {
         {"menuList", W_LOG, "Event log (L)"},
         {"multiplayer", W_CITIZENS, "Citizens (C)"},
         {"leaderboardsComplex", W_STATS, "Town stats, budget & medals (Tab)"},
+        {"menuGrid", W_POLICIES, "Town policies (P)"},
     };
 
     float rx = bar.x + bar.width - 16 - btn;
 
-    for (int i = 0; i < 5; i++) {
+    for (int i = 0; i < (int)(sizeof rb / sizeof rb[0]); i++) {
         if (IconButton((Rectangle){rx, btnY, btn, btn}, Icon(rb[i].icon), s_window == rb[i].win,
                        rb[i].tip)) {
             s_window = s_window == rb[i].win ? W_NONE : rb[i].win;
@@ -2205,6 +2207,64 @@ static void StatsWindow(void) {
     }
 }
 
+static void PoliciesWindow(void) {
+    float rowH = 78;
+    Rectangle r = WindowFrame("Town Policies", 780, WIN_TOP + 74 + POLICY_COUNT * rowH + 50);
+    float x = r.x + 28, y = r.y + WIN_TOP + 14, w = r.width - 56;
+    float total = PoliciesDailyCost();
+    Text("Programmes paid from the treasury every morning. Costs grow with your population.", x, y,
+         15, COL_DIM);
+    y += 24;
+    const char* sum = TextFormat("Active policies cost %s / day", FmtMoney(total));
+    Text(sum, x, y, 16, total > 0 ? COL_GOLD : COL_DIM);
+    const char* inc = TextFormat("Yesterday: +%s  -%s", FmtMoney(G.eco.incomeYesterday),
+                                 FmtMoney(G.eco.expensesYesterday));
+    Text(inc, x + w - TextW(inc, 15), y + 1, 15, COL_DIM);
+    y += 34;
+
+    float btnW = 120, costW = 130;
+    float textW = w - btnW - costW - 24;
+
+    for (int p = 0; p < POLICY_COUNT; p++) {
+        PolicyId id = (PolicyId)p;
+        bool on = PolicyOn(id);
+        Rectangle row = {x - 8, y - 6, w + 16, rowH - 8};
+        DrawRectangleRounded(row, 0.12f, 6, Fade(on ? COL_GOLD : WHITE, on ? 0.10f : 0.04f));
+
+        TextBold(PolicyName(id), x, y, 18, on ? COL_GOLD : COL_TEXT);
+        TextWrap(PolicyDesc(id), (Rectangle){x, y + 24, textW, rowH - 30}, 14, COL_DIM);
+
+        const char* cost = TextFormat("%s / day", FmtMoney(PolicyCost(id)));
+        float midY = y + (rowH - 8) / 2 - 6;
+        Text(cost, x + w - btnW - 16 - TextW(cost, 16), midY - 2, 16, on ? COL_BAD : COL_DIM);
+
+        Rectangle br = {x + w - btnW, midY - 18, btnW, 40};
+
+        if (Button(br, on ? "Repeal" : "Enact", (Texture2D){0}, on,
+                   on ? "Stop this policy (no refund for today)"
+                      : "Start this policy. It is paid every morning.")) {
+            if (!on && G.eco.money < PolicyCost(id)) {
+                PlaySfx(SFX_ERROR);
+                Notify(TextFormat("Not enough money to run %s.", PolicyName(id)), EMO_ALERT, RED,
+                       -1, -1);
+            } else {
+                G.policies ^= 1u << p;
+                LogEvent("Policy %s: %s", on ? "repealed" : "enacted", PolicyName(id));
+                PlaySfx(on ? SFX_SWITCH : SFX_CASH);
+
+                if (id == POLICY_CLEAN_AIR) {
+                    WorldUpdateFields(); /* pollution changes right away */
+                }
+            }
+        }
+
+        y += rowH;
+    }
+
+    y += 4;
+    Text("If the treasury runs dry, every policy is suspended.", x, y, 14, COL_DIM);
+}
+
 static void CitizensWindow(void) {
     Rectangle r = WindowFrame("Citizens", 720, 560);
 
@@ -2393,6 +2453,8 @@ static void HelpWindow(void) {
         {"keyboard_o", "O: data overlays"},
         {"keyboard_tab", "Tab: stats & medals"},
         {"keyboard_c", "C: citizens list"},
+        {"keyboard_p", "P: town policies"},
+        {"keyboard_l", "L: event log"},
         {"keyboard_f5", "F5 / F9: quick save / load"},
         {"keyboard_f2", "F2: toggle shadows"},
         {"keyboard_h", "H: jump to town hall"},
@@ -2607,6 +2669,10 @@ void UiUpdate(void) {
         s_window = s_window == W_LOG ? W_NONE : W_LOG;
     }
 
+    if (IsKeyPressed(KEY_P)) {
+        s_window = s_window == W_POLICIES ? W_NONE : W_POLICIES;
+    }
+
     if (IsKeyPressed(KEY_O)) {
         if (!G.ui.overlay) {
             G.ui.overlay = true;
@@ -2691,6 +2757,9 @@ void UiDraw(void) {
                 break;
             case W_MENU:
                 MenuWindow();
+                break;
+            case W_POLICIES:
+                PoliciesWindow();
                 break;
         }
         /* the whole screen belongs to the window: no world clicks behind it */

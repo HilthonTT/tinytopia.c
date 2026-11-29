@@ -607,7 +607,8 @@ void WorldUpdateFields(void) {
                 }
 
                 t->beauty += beauty * f;
-                t->pollution += d->pollution * f;
+                t->pollution += d->pollution * f *
+                                (d->kind == KIND_WORK && PolicyOn(POLICY_CLEAN_AIR) ? 0.5f : 1.0f);
 
                 if (d->service != SERVICE_NONE) {
                     t->coverage[d->service] = fmaxf(t->coverage[d->service], f);

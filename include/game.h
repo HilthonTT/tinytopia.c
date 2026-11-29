@@ -414,6 +414,16 @@ typedef struct {
     bool lastWon;
 } Town;
 
+/* Town policies: optional daily-cost programmes the mayor can enact (economy.c) */
+typedef enum {
+    POLICY_SWEEPERS,        /* street cleaning: litter fades fast, less is dropped */
+    POLICY_WATCH,           /* neighbourhood watch: fewer raiders, more get caught */
+    POLICY_TOURISM,         /* tourism campaign: twice as many tourists */
+    POLICY_FESTIVALS,       /* community festivals: everyone a little happier */
+    POLICY_CLEAN_AIR,       /* clean air act: factories pollute half, earn less */
+    POLICY_COUNT
+} PolicyId;
+
 typedef struct {
     ScreenId screen;
     Tile tiles[MAP_W][MAP_H];
@@ -428,6 +438,7 @@ typedef struct {
     int logCount;
     Economy eco;
     Town town;
+    unsigned policies;      /* bitmask of enacted PolicyId (saved since version 3) */
     CameraRig rig;
     UiState ui;
     Settings settings;
@@ -554,6 +565,11 @@ bool     IsNight(void);
 const char *MedalName(int i);
 const char *MedalDesc(int i);
 float    DaylightFactor(void);
+bool     PolicyOn(PolicyId p);
+const char *PolicyName(PolicyId p);
+const char *PolicyDesc(PolicyId p);
+float    PolicyCost(PolicyId p);           /* per day, at the current population */
+float    PoliciesDailyCost(void);
 
 /* requests.c */
 void     RequestsReset(void);

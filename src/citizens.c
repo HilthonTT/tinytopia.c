@@ -140,6 +140,65 @@ static int CitizenIndex(const Citizen* c) {
     return (int)(c - G.citizens);
 }
 
+/* ------------------------------------------------------------------ */
+/* Variety: citizens remember the last few kinds of place they visited. */
+/* Going to the same kind of place again restores less, so a town needs */
+/* a mix of venues, not just more of the same one. Not saved: it is     */
+/* short-term memory and refills within a day.                          */
+/* ------------------------------------------------------------------ */
+#define RECENT_N 5
+static short s_recent[MAX_CITIZENS][RECENT_N]; /* def + 1, 0 = empty, [0] = newest */
+
+/* toilets and the like are a chore, nobody tires of them */
+static bool VarietyMatters(const BuildingDef* d) {
+    return d->gain[NEED_FUN] + d->gain[NEED_SOCIAL] + d->gain[NEED_SHOPPING] +
+               d->gain[NEED_HUNGER] >
+           d->gain[NEED_HYGIENE];
+}
+
+static int RecentCount(const Citizen* c, int def) {
+    int n = 0;
+
+    for (int i = 0; i < RECENT_N; i++) {
+        n += s_recent[CitizenIndex(c)][i] == def + 1;
+    }
+
+    return n;
+}
+
+/* 1.0 for something new, then 0.74, 0.59, 0.49 ... */
+static float Novelty(const Citizen* c, const BuildingDef* d) {
+    if (!VarietyMatters(d)) {
+        return 1.0f;
+    }
+
+    return 1.0f / (1.0f + 0.35f * RecentCount(c, (int)(d - DEFS)));
+}
+
+static void RememberVisit(const Citizen* c, const BuildingDef* d) {
+    if (!VarietyMatters(d)) {
+        return;
+    }
+
+    short* r = s_recent[CitizenIndex(c)];
+    memmove(r + 1, r, sizeof(short) * (RECENT_N - 1));
+    r[0] = (short)((d - DEFS) + 1);
+}
+
+/* how much of a need a visit restores, after boredom from repeat visits */
+static float NoveltyFor(NeedType n, float novelty) {
+    switch (n) {
+        case NEED_FUN:
+        case NEED_SOCIAL:
+        case NEED_SHOPPING:
+            return novelty;
+        case NEED_HUNGER:
+            return 0.5f + 0.5f * novelty; /* the same lunch is dull, but still lunch */
+        default:
+            return 1.0f;
+    }
+}
+
 /* Step out of the building the citizen is currently in (home or venue):
  * release the visitor/worker slot, move to the door and become idle. */
 static void ExitBuilding(Citizen* c) {
@@ -269,6 +328,7 @@ static int FreeSlot(void) {
 
 static void InitCitizen(Citizen* c) {
     memset(c, 0, sizeof(*c));
+    memset(s_recent[CitizenIndex(c)], 0, sizeof(s_recent[0]));
     c->alive = true;
     snprintf(c->name, sizeof(c->name), "%s %s", s_first[RandInt(0, 49)], s_last[RandInt(0, 21)]);
     snprintf(c->flag, sizeof(c->flag), "%s",
@@ -540,7 +600,8 @@ static int FindVenue(Citizen* c, NeedType need, int* outCount) {
         }
 
         float dist = fabsf((float)(b->entX - cx)) + fabsf((float)(b->entZ - cz));
-        float score = d->gain[need] * TraitAffinity(c, d) * (0.6f + b->rating / 250.0f);
+        float score = d->gain[need] * NoveltyFor(need, Novelty(c, d)) * TraitAffinity(c, d) *
+                      (0.6f + b->rating / 250.0f);
         score -= dist * 1.2f;
         score -= price * (HasTrait(c, TRAIT_FRUGAL) ? 1.2f : 0.35f);
 
@@ -1056,8 +1117,14 @@ static void Arrive(Citizen* c) {
         /* raider: robs the shop unless police are around */
         Tile* t = TileAt(b->entX, b->entZ);
 
-        if (t && t->coverage[SERVICE_POLICE] > 0.2f) {
-            Notify(TextFormat("Police caught a raider at %s!", b->name), EMO_STAR, SKYBLUE, bi, -1);
+        bool police = t && t->coverage[SERVICE_POLICE] > 0.2f;
+        bool watched = !police && PolicyOn(POLICY_WATCH) && RandF() < 0.5f;
+
+        if (police || watched) {
+            Notify(TextFormat(watched ? "Neighbours spotted a raider at %s and called it in!"
+                                      : "Police caught a raider at %s!",
+                              b->name),
+                   EMO_STAR, SKYBLUE, bi, -1);
             CitizenThink(c, "Busted!", EMO_ANGER);
         } else {
             float loss = fminf(G.eco.money * 0.03f + 50, 600);
@@ -1125,6 +1192,62 @@ static void Arrive(Citizen* c) {
     }
 }
 
+/* A line that fits the place: nobody says "Wheee!" about the toilets. */
+static const char* GreatVisitThought(const BuildingDef* d) {
+    static const char* thrill[] = {"Wheee! What a rush!", "My stomach is still up there!",
+                                   "AGAIN! AGAIN!"};
+    static const char* spooky[] = {"I screamed so loud!", "Spooky! I loved it!",
+                                   "My heart's still racing!"};
+    static const char* geek[] = {"Mind = blown.", "I learned so much!", "Nerd heaven!"};
+    static const char* animal[] = {"The animals were adorable!", "I made a furry friend!",
+                                   "So cute!"};
+    static const char* sport[] = {"What a workout!", "I feel so alive!", "New personal best!"};
+    static const char* nature[] = {"So peaceful here.", "Fresh air does wonders.",
+                                   "I could stay here all day."};
+    static const char* food[] = {"Delicious!", "Best meal in ages!", "My compliments to the chef!"};
+    static const char* shop[] = {"Love my new stuff!", "What a bargain!", "Retail therapy works!"};
+    static const char* clean[] = {"Squeaky clean!", "So fresh!", "Ahh, much better."};
+    static const char* social[] = {"Great company tonight!", "What a fun crowd!",
+                                   "I love this place!"};
+    static const char* other[] = {"That was AMAZING!", "Best time ever!",
+                                  "Can't wait to come back!"};
+    const char* const* set = other;
+    unsigned t = d->tags;
+    float best = 0;
+    int top = -1; /* the need this place is mostly for */
+
+    for (int n = 0; n < NEED_COUNT; n++) {
+        if (d->gain[n] > best) {
+            best = d->gain[n];
+            top = n;
+        }
+    }
+
+    if (t & TAG_THRILL) {
+        set = thrill;
+    } else if (t & TAG_SPOOKY) {
+        set = spooky;
+    } else if (t & TAG_GEEK) {
+        set = geek;
+    } else if (t & TAG_ANIMAL) {
+        set = animal;
+    } else if (t & TAG_SPORT) {
+        set = sport;
+    } else if (top == NEED_HUNGER || (t & TAG_FOOD)) {
+        set = food;
+    } else if (top == NEED_SHOPPING || (t & TAG_SHOP)) {
+        set = shop;
+    } else if (top == NEED_HYGIENE) {
+        set = clean;
+    } else if (t & TAG_NATURE) {
+        set = nature;
+    } else if (top == NEED_SOCIAL || (t & TAG_SOCIAL)) {
+        set = social;
+    }
+
+    return set[RandInt(0, 2)];
+}
+
 static void LeaveVenue(Citizen* c) {
     Building* b = c->target >= 0 ? &G.buildings[c->target] : NULL;
 
@@ -1149,18 +1272,28 @@ static void LeaveVenue(Citizen* c) {
             float quality =
                 d->jobs > 0 ? 0.55f + 0.45f * fminf(1.0f, staff / (float)d->jobs) : 1.0f;
             float aff = TraitAffinity(c, d);
+            float novelty = Novelty(c, d);
+            int repeats = VarietyMatters(d) ? RecentCount(c, b->def) : 0;
 
             for (int n = 0; n < NEED_COUNT; n++) {
-                c->needs[n] = fminf(100, c->needs[n] + d->gain[n] * quality * fminf(1.4f, aff));
+                c->needs[n] = fminf(100, c->needs[n] + d->gain[n] * quality * fminf(1.4f, aff) *
+                                                           NoveltyFor((NeedType)n, novelty));
             }
 
+            RememberVisit(c, d);
+
+            /* the building's rating is about the place itself, not the visitor's boredom */
             float sat = quality * aff * 55 + RandRange(-10, 25) - (G.eco.priceLevel - 1) * 30;
             b->rating = Lerp(b->rating, Clamp01(sat / 100.0f) * 100, 0.15f);
+            sat *= 0.55f + 0.45f * novelty;
 
-            if (sat > 75) {
-                const char* msgs[] = {"That was AMAZING!", "Best time ever!",
-                                      "Can't wait to come back!", "Wheee!"};
-                CitizenThink(c, TextFormat("%s (%s)", msgs[RandInt(0, 3)], b->name),
+            if (repeats >= 2 && RandF() < 0.5f) {
+                static const char* bored[] = {"%s again? Same old, same old.",
+                                              "Not %s again... we need something new!",
+                                              "%s... every single day."};
+                CitizenThink(c, TextFormat(bored[RandInt(0, 2)], d->name), EMO_DOTS);
+            } else if (sat > 75) {
+                CitizenThink(c, TextFormat("%s (%s)", GreatVisitThought(d), b->name),
                              d->tags & TAG_THRILL ? EMO_STARS : EMO_HAPPY);
                 c->moodBonus = 8;
                 c->moodBonusTimer = 240;
@@ -1174,7 +1307,7 @@ static void LeaveVenue(Citizen* c) {
                 CitizenThink(c, "Much better.", EMO_NONE);
             }
             /* litter: people drop trash after eating if no bins nearby */
-            if ((d->tags & TAG_FOOD) && RandF() < 0.35f) {
+            if ((d->tags & TAG_FOOD) && RandF() < (PolicyOn(POLICY_SWEEPERS) ? 0.15f : 0.35f)) {
                 Tile* t = TileAt(b->entX, b->entZ);
                 bool bin = false;
 
@@ -1464,6 +1597,10 @@ static void UpdateNeeds(Citizen* c, float dtMin) {
         target += 3;
     }
 
+    if (PolicyOn(POLICY_FESTIVALS)) {
+        target += 5;
+    }
+
     c->happiness = Lerp(c->happiness, Clamp(target, 0, 100), Clamp01(hr * 0.8f));
 
     /* complaining */
@@ -1653,6 +1790,7 @@ static int s_lastHour = -1;
 void CitizensResetClock(void) {
     s_lastDay = -1;
     s_lastHour = -1;
+    memset(s_recent, 0, sizeof(s_recent));
 }
 
 void CitizensUpdate(float dtMin, float dt) {
@@ -1784,7 +1922,8 @@ void CitizensUpdate(float dtMin, float dt) {
                     G.eco.incomeToday += wage * G.eco.taxRate;
 
                     if (jd->kind == KIND_WORK && jd->income > 0) {
-                        float inc = jd->income * dtMin / 60.0f;
+                        float inc = jd->income * dtMin / 60.0f *
+                                    (PolicyOn(POLICY_CLEAN_AIR) ? 0.75f : 1.0f);
                         G.buildings[c->job].revenueToday += inc;
                         Earn(inc, BuildingCenter(&G.buildings[c->job]), false);
                     }

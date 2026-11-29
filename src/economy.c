@@ -106,6 +106,54 @@ bool Spend(float amount) {
 }
 
 /* ------------------------------------------------------------------ */
+/* Policies                                                             */
+/* ------------------------------------------------------------------ */
+static const struct {
+    const char *name, *desc;
+    float base, perCitizen; /* daily cost */
+} s_policies[POLICY_COUNT] = {
+    {"Street Sweepers",
+     "Crews clean the streets every night. Litter fades fast and less is dropped.", 40, 1.0f},
+    {"Neighbourhood Watch",
+     "Residents keep an eye out. Raiders show up far less often and are caught more easily.", 30,
+     0.8f},
+    {"Tourism Campaign", "Adverts in the big city. Twice as many tourists visit your attractions.",
+     150, 0.5f},
+    {"Community Festivals", "Weekly fairs and concerts. Every resident is a little happier.", 20,
+     3.0f},
+    {"Clean Air Act",
+     "Strict filters on industry. Factories pollute half as much but export 25% less.", 60, 0.0f},
+};
+
+bool PolicyOn(PolicyId p) {
+    return (G.policies >> p) & 1u;
+}
+
+const char* PolicyName(PolicyId p) {
+    return s_policies[p].name;
+}
+
+const char* PolicyDesc(PolicyId p) {
+    return s_policies[p].desc;
+}
+
+float PolicyCost(PolicyId p) {
+    return s_policies[p].base + s_policies[p].perCitizen * G.eco.population;
+}
+
+float PoliciesDailyCost(void) {
+    float sum = 0;
+
+    for (int p = 0; p < POLICY_COUNT; p++) {
+        if (PolicyOn((PolicyId)p)) {
+            sum += PolicyCost((PolicyId)p);
+        }
+    }
+
+    return sum;
+}
+
+/* ------------------------------------------------------------------ */
 /* Ranks & medals                                                       */
 /* ------------------------------------------------------------------ */
 int TownRank(void) {
@@ -432,7 +480,9 @@ static void Hourly(void) {
     }
 
     /* raiders at night */
-    if ((hour >= 22 || hour <= 3) && e->population > 15 && RandF() < 0.12f) {
+    float raidChance = PolicyOn(POLICY_WATCH) ? 0.04f : 0.12f;
+
+    if ((hour >= 22 || hour <= 3) && e->population > 15 && RandF() < raidChance) {
         SpawnVisitor(1);
     }
 
@@ -447,7 +497,8 @@ static void Hourly(void) {
     }
 
     if (attractions > 0 && hour >= 9 && hour <= 21 &&
-        RandF() < 0.025f * fminf(attractions, 10) * (e->rating / 60.0f)) {
+        RandF() < 0.025f * fminf(attractions, 10) * (e->rating / 60.0f) *
+                      (PolicyOn(POLICY_TOURISM) ? 2.0f : 1.0f)) {
         for (int k = RandInt(1, 3); k > 0; k--) {
             SpawnVisitor(2);
         }
@@ -500,6 +551,20 @@ void EconomyNewDay(void) {
     e->incomeToday += rent;
     e->money -= upkeep;
     e->expensesToday += upkeep;
+
+    /* policies are paid daily; a town in debt can't keep them running */
+    if (G.policies) {
+        if (e->money < 0) {
+            G.policies = 0;
+            Notify("The treasury is empty: all town policies were suspended.", EMO_ALERT, ORANGE,
+                   -1, -1);
+            LogEvent("Policies suspended (debt)");
+        } else {
+            float pc = PoliciesDailyCost();
+            e->money -= pc;
+            e->expensesToday += pc;
+        }
+    }
 
     /* history */
     if (e->historyCount >= 30) {
@@ -571,7 +636,8 @@ void EconomyNewDay(void) {
     /* litter slowly fades, bins clean nearby */
     for (int x = 0; x < MAP_W; x++) {
         for (int z = 0; z < MAP_H; z++) {
-            G.tiles[x][z].litter = fmaxf(0, G.tiles[x][z].litter - 0.3f);
+            G.tiles[x][z].litter =
+                fmaxf(0, G.tiles[x][z].litter - (PolicyOn(POLICY_SWEEPERS) ? 2.0f : 0.3f));
         }
     }
 

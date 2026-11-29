@@ -36,6 +36,13 @@ a pet, taxes, illness, grief and recent great experiences.
 If a citizen can't satisfy a need, they say so ("I'm starving and there's nowhere to eat!"), which tells
 you what to build next.
 
+**Variety:** each citizen remembers the last 5 kinds of place they visited (food stall, restaurant,
+arcade ... toilets and clinics don't count). Every repeat in that memory cuts what a visit restores:
+×1, ×0.74, ×0.59, ×0.49 ... for fun, social and shopping, and half as much for hunger. Venue choice
+weighs this, so citizens spread out over what the town offers, and they complain when there is
+nothing new ("Food Stall... every single day."). Two copies of the same building don't help; a
+different kind of place does. The memory is short-term and isn't saved.
+
 **Traits** change decay rates and venue preferences: Thrill Seekers love coasters, Spooky citizens love the
 haunted graveyard (especially at night and at Halloween), Geeks love the arcade and the space museum, Loners
 avoid crowds, Neat Freaks hate litter, and so on.
@@ -87,6 +94,19 @@ Expenses:
 Being in debt makes every citizen unhappier and stops newcomers from arriving.
 
 Higher taxes and prices bring in more money but make citizens unhappy, and fewer newcomers arrive.
+
+## Policies
+
+Toggled in the Policies window (`P`). Each is paid every morning: a base cost plus a cost per
+resident. If the treasury goes negative, every policy is suspended.
+
+| Policy | Daily cost | Effect |
+|---|---|---|
+| Street Sweepers | $40 + $1.0/resident | litter fades 2.0/day instead of 0.3, food litter dropped less often |
+| Neighbourhood Watch | $30 + $0.8/resident | raiders a third as often; uncovered raiders caught half the time |
+| Tourism Campaign | $150 + $0.5/resident | twice the tourist arrival chance |
+| Community Festivals | $20 + $3.0/resident | +5 happiness for every resident |
+| Clean Air Act | $60 | factory pollution halved, factory exports −25% |
 
 ## Growth
 
