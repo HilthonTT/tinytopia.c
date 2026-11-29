@@ -2721,14 +2721,14 @@ void UiDrawTitle(void) {
         G.titleFlag = s_flagIndex;
         GameNew(G.titleName[0] ? G.titleName : "Tinytopia", s_flagCodes[s_flagIndex],
                 (unsigned)GetRandomValue(1, 1 << 30));
-        PlaySfx(SFX_MEDAL);
+        PlaySfx(SFX_FANFARE);
     }
 
     if (Button((Rectangle){x + bw + 10, y, bw, 50}, "Demo", Icon("star"), false,
                "Start with a pre-built showcase town")) {
         GameNew(G.titleName[0] ? G.titleName : "Tinytopia", s_flagCodes[s_flagIndex], 1234);
         GameBuildDemo();
-        PlaySfx(SFX_MEDAL);
+        PlaySfx(SFX_FANFARE);
     }
 
     if (Button((Rectangle){x + 2 * (bw + 10), y, bw, 50}, "Load", Icon("import"), false,

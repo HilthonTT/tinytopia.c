@@ -150,7 +150,7 @@ void BuildUpdate(void) {
         u->tool != TOOL_SELECT) {
         u->tool = TOOL_SELECT;
         u->dragging = false;
-        PlaySfx(SFX_CLOSE);
+        PlaySfx(SFX_POP);
         return;
     }
 
@@ -327,7 +327,7 @@ void BuildUpdate(void) {
                 if (t && t->building < 0 && !t->way && t->terrain != u->terrainBrush) {
                     if (Spend(TERRAIN_COST)) {
                         t->terrain = (uint8_t)u->terrainBrush;
-                        PlaySfx(SFX_TICK);
+                        PlaySfx(SFX_DIG);
                         WorldUpdateFields();
                     }
                 }

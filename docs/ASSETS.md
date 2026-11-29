@@ -42,6 +42,9 @@ All art and audio is by [Kenney](https://www.kenney.nl) (CC0). Every pack that w
 | Input Prompts | `ui/prompts` | key and mouse glyphs in the help window and build toolbar hints, Enter prompt on the title screen |
 | Interface Sounds | `audio/interface` | build, demolish, error, confirmation, alert sounds |
 | UI Audio | `audio/ui` | hover and switch sounds |
+| Impact Sounds | `audio/impact` | building (wood thuds), demolishing, laying roads, painting terrain |
+| RPG Audio | `audio/rpg` | coins when money comes in, book open / close for windows |
+| Music Jingles | `audio/jingles` | medal jingles (pizzicato), rank-up and new-town fanfares (steel) |
 
 The 64 px preview images that ship with each 3D pack are used as build-menu thumbnails, and the
 **Catalog** tab exposes every single model from every pack as a placeable decoration.

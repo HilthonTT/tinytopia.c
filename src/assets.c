@@ -222,7 +222,10 @@ void PlaySfx(SoundId id) {
 
     Sound s = s_sfx[id][RandInt(0, s_sfxVariants[id] - 1)];
     SetSoundVolume(s, G.settings.sfxVol);
-    SetSoundPitch(s, RandRange(0.95f, 1.05f));
+
+    /* vary short effects a little; never detune music jingles */
+    bool jingle = id == SFX_MEDAL || id == SFX_FANFARE;
+    SetSoundPitch(s, jingle ? 1.0f : RandRange(0.95f, 1.05f));
     PlaySound(s);
 }
 
@@ -327,21 +330,27 @@ void AssetsInit(void) {
     if (s_audio) {
         LoadSfx(SFX_CLICK, "interface/click_002.ogg", "interface/click_003.ogg", NULL);
         LoadSfx(SFX_HOVER, "ui/rollover2.ogg", NULL, NULL);
-        LoadSfx(SFX_BUILD, "interface/drop_002.ogg", "interface/drop_003.ogg",
-                "interface/drop_001.ogg");
-        LoadSfx(SFX_ROAD, "interface/tick_002.ogg", "interface/tick_004.ogg", NULL);
-        LoadSfx(SFX_DEMOLISH, "interface/scratch_002.ogg", "interface/scratch_004.ogg", NULL);
+        LoadSfx(SFX_BUILD, "impact/impactWood_medium_000.ogg", "impact/impactPlank_medium_001.ogg",
+                "impact/impactWood_medium_002.ogg");
+        LoadSfx(SFX_ROAD, "impact/footstep_concrete_000.ogg", "impact/footstep_concrete_002.ogg",
+                "impact/footstep_concrete_004.ogg");
+        LoadSfx(SFX_DEMOLISH, "impact/impactWood_heavy_000.ogg", "impact/impactWood_heavy_002.ogg",
+                "impact/impactPlank_medium_003.ogg");
         LoadSfx(SFX_ERROR, "interface/error_004.ogg", "interface/error_006.ogg", NULL);
-        LoadSfx(SFX_CASH, "interface/pluck_001.ogg", "interface/pluck_002.ogg", NULL);
-        LoadSfx(SFX_OPEN, "interface/open_002.ogg", "interface/maximize_006.ogg", NULL);
-        LoadSfx(SFX_CLOSE, "interface/close_002.ogg", "interface/minimize_006.ogg", NULL);
-        LoadSfx(SFX_MEDAL, "interface/confirmation_004.ogg", "interface/confirmation_002.ogg",
-                NULL);
+        LoadSfx(SFX_CASH, "rpg/handleCoins.ogg", "rpg/handleCoins2.ogg", NULL);
+        LoadSfx(SFX_OPEN, "rpg/bookOpen.ogg", "rpg/bookFlip1.ogg", NULL);
+        LoadSfx(SFX_CLOSE, "rpg/bookClose.ogg", NULL, NULL);
+        LoadSfx(SFX_MEDAL, "jingles/jingles_PIZZI01.ogg", "jingles/jingles_PIZZI03.ogg",
+                "jingles/jingles_PIZZI07.ogg");
         LoadSfx(SFX_ALERT, "interface/question_004.ogg", "interface/bong_001.ogg", NULL);
         LoadSfx(SFX_POP, "uipack/tap-a.ogg", "uipack/tap-b.ogg", NULL);
         LoadSfx(SFX_SWITCH, "uipack/switch-a.ogg", "ui/switch7.ogg", "uipack/switch-b.ogg");
         LoadSfx(SFX_TICK, "uipack/click-a.ogg", "uipack/click-b.ogg", NULL);
         LoadSfx(SFX_GLASS, "interface/glass_002.ogg", "interface/glass_005.ogg", NULL);
+        LoadSfx(SFX_DIG, "impact/footstep_grass_000.ogg", "impact/footstep_grass_002.ogg",
+                "impact/footstep_grass_004.ogg");
+        LoadSfx(SFX_FANFARE, "jingles/jingles_STEEL01.ogg", "jingles/jingles_STEEL02.ogg",
+                "jingles/jingles_STEEL07.ogg");
     }
 
     ScanCatalog();

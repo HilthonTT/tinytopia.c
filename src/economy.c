@@ -220,7 +220,7 @@ static void CheckMedals(void) {
         e->rank = r;
         Notify(TextFormat("%s is now a %s!", e->townName, RankName(r)), EMO_STARS, GOLD, -1, -1);
         LogEvent("Town rank: %s", RankName(r));
-        PlaySfx(SFX_MEDAL);
+        PlaySfx(SFX_FANFARE);
     }
 }
 
