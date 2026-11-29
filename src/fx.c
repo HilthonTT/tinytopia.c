@@ -100,7 +100,11 @@ void FxUpdate(float dt) {
     }
     /* ambient snow in winter around the camera */
     if (G.season == SEASON_WINTER) {
-        int n = (int)(dt * 60);
+        /* ~60 flakes per second regardless of frame rate */
+        static float acc;
+        acc += dt * 60;
+        int n = (int)acc;
+        acc -= n;
 
         for (int k = 0; k < n; k++) {
             Vector3 p = {G.rig.target.x + RandRange(-14, 14), RandRange(5, 9),
@@ -135,7 +139,8 @@ void FxDraw(void) {
                 break;
         }
     }
-
+    /* flush first: depth-mask state is not part of the rlgl batch */
+    rlDrawRenderBatchActive();
     rlDisableDepthMask();
 
     for (int i = 0; i < MAX_FX; i++) {
@@ -145,7 +150,7 @@ void FxDraw(void) {
             continue;
         }
 
-        float a = Clamp01(f->life / f->maxLife * 2.0f);
+        float a = f->maxLife > 0 ? Clamp01(f->life / f->maxLife * 2.0f) : 0.0f;
 
         switch (f->type) {
             case FX_SMOKE:
@@ -165,6 +170,7 @@ void FxDraw(void) {
         }
     }
 
+    rlDrawRenderBatchActive();
     rlEnableDepthMask();
 }
 
@@ -179,7 +185,7 @@ void FxDraw2D(void) {
         }
 
         Vector2 s = GetWorldToScreen(f->pos, G.rig.cam);
-        float a = Clamp01(f->life / f->maxLife * 2.0f);
+        float a = f->maxLife > 0 ? Clamp01(f->life / f->maxLife * 2.0f) : 0.0f;
         Vector2 sz = MeasureTextEx(font, f->text, 20, 1);
         DrawTextEx(font, f->text, (Vector2){s.x - sz.x / 2 + 2, s.y + 2}, 20, 1,
                    Fade(BLACK, a * 0.6f));

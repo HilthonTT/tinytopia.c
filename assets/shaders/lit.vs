@@ -11,6 +11,7 @@ uniform mat4 boneMatrices[MAX_BONE_NUM];
 #endif
 uniform mat4 mvp;
 uniform mat4 matModel;
+uniform mat4 matNormal;     // transpose(inverse(matModel)), set by raylib
 out vec3 fragPosition;
 out vec2 fragTexCoord;
 out vec4 fragColor;
@@ -33,7 +34,7 @@ void main()
     fragPosition = world.xyz;
     fragTexCoord = vertexTexCoord;
     fragColor = vertexColor;
-    fragNormal = normalize(mat3(matModel)*nrm.xyz);
+    fragNormal = normalize(mat3(matNormal)*nrm.xyz);
     objOrigin = (matModel*vec4(0.0, 0.0, 0.0, 1.0)).xyz;
     gl_Position = mvp*pos;
 }

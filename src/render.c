@@ -141,11 +141,15 @@ static void FreeTargets(void) {
     s_rtW = s_rtH = 0;
 }
 
-static void EnsureTargets(void) {
+static bool EnsureTargets(void) {
     int w = GetRenderWidth(), h = GetRenderHeight();
 
+    if (w <= 0 || h <= 0) {
+        return false; /* minimised: keep the old targets */
+    }
+
     if (w == s_rtW && h == s_rtH) {
-        return;
+        return true;
     }
 
     FreeTargets();
@@ -155,6 +159,7 @@ static void EnsureTargets(void) {
     s_bloomB = LoadTarget(w / 4 > 0 ? w / 4 : 1, h / 4 > 0 ? h / 4 : 1, true, false);
     s_rtW = w;
     s_rtH = h;
+    return true;
 }
 
 static Shader LoadPost(const char* fs) {
@@ -319,10 +324,9 @@ void RenderUnload(void) {
     for (int i = 0; i < 5; i++) {
         UnloadTexture(s_sky[i]);
     }
-
+    /* rlUnloadFramebuffer also deletes the attached depth texture */
     if (s_shadow.id) {
         rlUnloadFramebuffer(s_shadow.id);
-        rlUnloadTexture(s_shadow.depth.id);
     }
 }
 
@@ -930,7 +934,7 @@ static Vector3 LocalToWorld(const Building* b, float lx, float ly, float lz) {
 }
 
 static void PoseSkinned(ModelEntry* e, float t) {
-    if (!e || !e->skinned || !e->anims) {
+    if (!e || !e->skinned || !e->anims || e->animCount <= 0) {
         return;
     }
 
@@ -1020,7 +1024,13 @@ static void DrawBuildingImpl(const Building* b, int idx, bool shadow) {
     }
 
     if (d->partCount == 0 && d->variantCount > 0) {
-        int mid = d->variantIds[b->variant % d->variantCount];
+        int vi = b->variant % d->variantCount;
+
+        if (vi < 0) {
+            vi += d->variantCount;
+        }
+
+        int mid = d->variantIds[vi];
 
         if (d->winterModel && G.season == SEASON_WINTER) {
             mid = ModelFind(d->winterModel);
@@ -1506,8 +1516,8 @@ void RenderWorld(void) {
 
     s_postActive = G.settings.postfx;
 
-    if (s_postActive) {
-        EnsureTargets();
+    if (s_postActive && !EnsureTargets()) {
+        s_postActive = false;
     }
 
     if (s_postActive && (s_hdr.id == 0 || s_ldr.id == 0)) {

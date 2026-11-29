@@ -83,20 +83,24 @@ int CatalogPackCount(void) {
     return PACK_COUNT;
 }
 
+static bool PackValid(int p) {
+    return p >= 0 && p < PACK_COUNT;
+}
+
 const char* CatalogPackName(int p) {
-    return s_packs[p].dir;
+    return PackValid(p) ? s_packs[p].dir : "";
 }
 
 const char* CatalogPackTitle(int p) {
-    return s_packs[p].title;
+    return PackValid(p) ? s_packs[p].title : "";
 }
 
 int CatalogModelCount(int p) {
-    return s_packs[p].count;
+    return PackValid(p) ? s_packs[p].count : 0;
 }
 
 const char* CatalogModelPath(int p, int i) {
-    return (i >= 0 && i < s_packs[p].count) ? s_packs[p].names[i] : "";
+    return (PackValid(p) && i >= 0 && i < s_packs[p].count) ? s_packs[p].names[i] : "";
 }
 
 /* ---------------- paths ---------------- */
@@ -150,6 +154,14 @@ static char* Inject(const char* src, const char* define) {
 static Shader LoadShaderVariant(const char* vsName, const char* fsName, bool skinned) {
     char* vs = LoadFileText(AssetPath(TextFormat("shaders/%s", vsName)));
     char* fs = LoadFileText(AssetPath(TextFormat("shaders/%s", fsName)));
+
+    if (!vs || !fs) {
+        TraceLog(LOG_WARNING, "SHADER: missing %s or %s, using default shader", vsName, fsName);
+        UnloadFileText(vs);
+        UnloadFileText(fs);
+        return LoadShaderFromMemory(NULL, NULL);
+    }
+
     char* vsrc = skinned ? Inject(vs, "#define SKINNED\n") : strdup(vs);
     Shader s = LoadShaderFromMemory(vsrc, fs);
     free(vsrc);
@@ -323,6 +335,22 @@ void AssetsUnload(void) {
     UnloadShader(s_litSkinned);
     UnloadShader(s_depth);
     UnloadShader(s_depthSkinned);
+
+    if (s_fontNarrow.texture.id != s_font.texture.id) {
+        UnloadFont(s_fontNarrow);
+    }
+
+    UnloadFont(s_font); /* no-op for the default font */
+
+    for (int p = 0; p < PACK_COUNT; p++) {
+        for (int i = 0; i < s_packs[p].count; i++) {
+            free(s_packs[p].names[i]);
+        }
+
+        free(s_packs[p].names);
+        s_packs[p].names = NULL;
+        s_packs[p].count = 0;
+    }
 }
 
 /* ---------------- models ---------------- */
@@ -334,7 +362,8 @@ int ModelFind(const char* path) {
     }
 
     if (s_modelCount >= MAX_MODELS) {
-        return 0;
+        TraceLog(LOG_WARNING, "MODEL: table full, cannot add %s", path);
+        return -1;
     }
 
     ModelEntry* e = &s_models[s_modelCount];
