@@ -79,6 +79,7 @@ twod mobile-controls-1             mobile       "Sprites/Style A/Default" "Sprit
 twod kenney_input-prompts_1.5      prompts      "Keyboard & Mouse/Default"
 twod kenney_input-prompts-pixel    prompts-pixel "Tiles"
 twod kenney_input-prompts-pixel-1-bit prompts-1bit "Tiles (White)"
+twod kenney_ui-pack-adventure      adventure    "PNG/Double"
 
 # ---- Fonts & audio ----
 if d="$(unpack kenney_ui-pack)"; then
@@ -86,5 +87,12 @@ if d="$(unpack kenney_ui-pack)"; then
 fi
 if d="$(unpack kenney_interface-sounds)"; then echo "SFX interface-sounds"; mkdir -p "$OUT/audio/interface"; cp "$d/Audio/"*.ogg "$OUT/audio/interface/"; copy_lic "$d" interface-sounds; fi
 if d="$(unpack kenney_ui-audio)"; then echo "SFX ui-audio"; mkdir -p "$OUT/audio/ui"; cp "$d/Audio/"*.ogg "$OUT/audio/ui/"; copy_lic "$d" ui-audio; fi
+if d="$(unpack kenney_impact-sounds)"; then echo "SFX impact-sounds"; mkdir -p "$OUT/audio/impact"; cp "$d/Audio/"*.ogg "$OUT/audio/impact/"; copy_lic "$d" impact-sounds; fi
+if d="$(unpack kenney_rpg-audio)"; then echo "SFX rpg-audio"; mkdir -p "$OUT/audio/rpg"; cp "$d/Audio/"*.ogg "$OUT/audio/rpg/"; copy_lic "$d" rpg-audio; fi
+if d="$(unpack kenney_music-jingles)"; then
+  echo "SFX music-jingles"; mkdir -p "$OUT/audio/jingles"
+  for style in "Pizzicato jingles" "Steel jingles"; do cp "$d/Audio/$style/"*.ogg "$OUT/audio/jingles/"; done
+  copy_lic "$d" music-jingles
+fi
 
 echo "Done. Assets in $OUT ($(du -sh "$OUT" | cut -f1))"
