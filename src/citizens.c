@@ -1964,7 +1964,6 @@ void CitizensUpdate(float dtMin, float dt) {
 /* ------------------------------------------------------------------ */
 void CitizenDrawAll(bool shadowPass) {
     EnsureModels();
-    Vector3 camPos = G.rig.cam.position;
 
     for (int i = 0; i < MAX_CITIZENS; i++) {
         Citizen* c = &G.citizens[i];
@@ -1977,11 +1976,7 @@ void CitizenDrawAll(bool shadowPass) {
             continue;
         }
 
-        if (Vector3Distance(c->pos, G.rig.target) > G.rig.dist * 1.6f + 12) {
-            continue;
-        }
-
-        if (shadowPass && Vector3Distance(c->pos, camPos) > 40) {
+        if (!RenderSphereVisible(Vector3Add(c->pos, (Vector3){0, 0.2f, 0}), 0.35f)) {
             continue;
         }
 

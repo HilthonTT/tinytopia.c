@@ -43,7 +43,9 @@ float ShadowFactor(vec3 n, float ndl)
     vec3 p = lp.xyz/lp.w*0.5 + 0.5;
     if (p.x <= 0.0 || p.x >= 1.0 || p.y <= 0.0 || p.y >= 1.0 || p.z >= 1.0) return 1.0;
     float bias = 0.0007;
-    float ang = Hash(floor(gl_FragCoord.xy))*6.2831853;
+    // rotate the kernel per shadow-map texel, not per screen pixel: the noise
+    // then sticks to the world instead of crawling over it as the camera moves
+    float ang = Hash(floor(p.xy/shadowTexel))*6.2831853;
     float s = sin(ang), c = cos(ang);
     mat2 rot = mat2(c, -s, s, c);
     float radius = 1.8*shadowTexel;

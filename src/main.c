@@ -4,7 +4,7 @@
  *   tinytopia [--demo] [--hour H] [--season S] [--screenshot FRAMES FILE]
  *             [--cam X Z DIST YAW] [--select-citizen] [--no-shadows]
  *             [--size W H] [--window N] [--tab N] [--simulate-days D] [--no-ui]
- *             [--policies MASK]
+ *             [--policies MASK] [--bench FRAMES] [--mute]
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -12,13 +12,18 @@
 
 #include "game.h"
 
+static int CmpFloat(const void* a, const void* b) {
+    float x = *(const float*)a, y = *(const float*)b;
+    return x < y ? -1 : (x > y ? 1 : 0);
+}
+
 int main(int argc, char** argv) {
     bool demo = false, selectCitizen = false, noShadows = false, msaa = false, noPost = false,
-         noUi = false;
+         noUi = false, mute = false;
     int shotFrames = 0, selectBuilding = -1, window = -1, winW = 1440, winH = 860;
     const char* shotFile = NULL;
     float hour = -1, camX = -1, camZ = -1, camDist = -1, camYaw = -1000;
-    int season = -1, speed = -1, tab = -1, policies = -1;
+    int season = -1, speed = -1, tab = -1, policies = -1, benchFrames = 0;
     float simDays = 0;
     const char *buildId = NULL, *saveFile = NULL, *loadFile = NULL;
 
@@ -47,6 +52,10 @@ int main(int argc, char** argv) {
             noUi = true;
         } else if (!strcmp(argv[i], "--no-post")) {
             noPost = true;
+        } else if (!strcmp(argv[i], "--bench") && i + 1 < argc) {
+            benchFrames = atoi(argv[++i]);
+        } else if (!strcmp(argv[i], "--mute")) {
+            mute = true;
         } else if (!strcmp(argv[i], "--msaa")) {
             msaa = true;
         } else if (!strcmp(argv[i], "--save") && i + 1 < argc) {
@@ -72,11 +81,12 @@ int main(int argc, char** argv) {
     }
 
     SetTraceLogLevel(LOG_ERROR);
-    SetConfigFlags(FLAG_WINDOW_RESIZABLE | FLAG_VSYNC_HINT | (msaa ? FLAG_MSAA_4X_HINT : 0));
+    SetConfigFlags(FLAG_WINDOW_RESIZABLE | (benchFrames ? 0 : FLAG_VSYNC_HINT) |
+                   (msaa ? FLAG_MSAA_4X_HINT : 0));
     InitWindow(winW < 1100 ? 1100 : winW, winH < 700 ? 700 : winH, GAME_TITLE);
     SetWindowMinSize(1100, 700);
     SetExitKey(KEY_NULL);
-    SetTargetFPS(60);
+    SetTargetFPS(benchFrames ? 0 : 60);
 
     G.settings.shadows = !noShadows;
     G.settings.postfx = !noPost;
@@ -86,6 +96,12 @@ int main(int argc, char** argv) {
     G.settings.showFps = shotFile == NULL;
 
     AssetsInit();
+
+    /* scripted runs (benchmarks, screenshots) stay silent */
+    if (mute || benchFrames || shotFile) {
+        SetMasterVolume(0.0f);
+    }
+
     DefsInit();
     RenderInit();
     UiInit();
@@ -227,6 +243,15 @@ int main(int argc, char** argv) {
 
     int frame = 0;
 
+    /* --bench: orbit the camera with no frame cap and report where the time goes */
+    double benchUpdate = 0, benchWorld = 0, benchUi = 0, benchStart = 0;
+    float* benchMs = benchFrames ? calloc(benchFrames, sizeof(float)) : NULL;
+    const int benchWarmup = 60;
+
+    if (benchFrames) {
+        G.screen = SCREEN_GAME;
+    }
+
     while (!WindowShouldClose() && !G.requestQuit) {
         float dt = GetFrameTime();
 
@@ -238,6 +263,13 @@ int main(int argc, char** argv) {
             dt = 1.0f / 30.0f;
         }
 
+        double t0 = GetTime();
+
+        if (benchFrames) {
+            dt = 1.0f / 60.0f;
+            G.rig.targetYaw += 40.0f * dt;
+        }
+
         BeginDrawing();
 
         if (G.screen == SCREEN_TITLE) {
@@ -246,6 +278,7 @@ int main(int argc, char** argv) {
             UiDrawTitle();
         } else {
             GameUpdate(dt);
+            double t1 = GetTime();
 
             if (selectCitizen && frame == shotFrames - 5) {
                 for (int i = 0; i < MAX_CITIZENS; i++) {
@@ -258,10 +291,43 @@ int main(int argc, char** argv) {
                 }
             }
 
-            GameDraw();
+            if (benchFrames) {
+                RenderWorld();
+                double t2 = GetTime();
+                UiDraw();
+                double t3 = GetTime();
+
+                if (frame >= benchWarmup) {
+                    benchUpdate += t1 - t0;
+                    benchWorld += t2 - t1;
+                    benchUi += t3 - t2;
+                }
+            } else {
+                GameDraw();
+            }
         }
 
         EndDrawing();
+
+        if (benchFrames) {
+            if (frame == benchWarmup) {
+                benchStart = GetTime();
+            } else if (frame > benchWarmup) {
+                benchMs[frame - benchWarmup - 1] = (float)((GetTime() - t0) * 1000.0);
+            }
+
+            if (frame >= benchWarmup + benchFrames) {
+                int n = benchFrames;
+                double total = GetTime() - benchStart;
+                qsort(benchMs, n, sizeof(float), CmpFloat);
+                printf("bench %d frames: avg %.2f ms (%.0f fps), p50 %.2f, p95 %.2f, max %.2f\n", n,
+                       total * 1000 / n, n / total, benchMs[n / 2], benchMs[n * 95 / 100],
+                       benchMs[n - 1]);
+                printf("  cpu: update %.2f ms, world %.2f ms, ui %.2f ms (rest is swap/gpu)\n",
+                       benchUpdate * 1000 / n, benchWorld * 1000 / n, benchUi * 1000 / n);
+                break;
+            }
+        }
 
         if (IsKeyPressed(KEY_F12)) {
             TakeScreenshot(TextFormat("tinytopia_%d.png", (int)GetTime()));
@@ -276,6 +342,7 @@ int main(int argc, char** argv) {
         }
     }
 
+    free(benchMs);
     RenderUnload();
     AssetsUnload();
     CloseWindow();

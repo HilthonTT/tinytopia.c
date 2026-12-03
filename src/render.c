@@ -45,6 +45,45 @@ static Vector3 s_bulbPos[MAX_BULBS];
 static Vector3 s_bulbCol[MAX_BULBS];
 static int s_bulbCount;
 
+/* view-frustum culling: one plane set for the camera, one for the sun's box */
+typedef struct {
+    Vector4 plane[6];
+} Frustum;
+
+static Frustum s_viewFrustum, s_lightFrustum;
+static float s_shadowReach; /* how far a shadow can fall from its caster */
+
+/* Static batching. Roads, paths and every building that does not move are
+ * baked per CHUNK x CHUNK block of tiles; a block is re-baked when anything
+ * in it changes. Animated, burning, selected or unfinished buildings are drawn
+ * one by one as before. */
+#define CHUNK    8
+#define CHUNKS_X ((MAP_W + CHUNK - 1) / CHUNK)
+#define CHUNKS_Z ((MAP_H + CHUNK - 1) / CHUNK)
+
+typedef struct {
+    BakedModel flat;  /* roads and paths: lie on the ground, cast no shadow */
+    BakedModel solid; /* street lamps and buildings */
+    unsigned hash;
+    bool built;
+} Chunk;
+
+static Chunk s_chunks[CHUNKS_X][CHUNKS_Z];
+static bool s_inChunk[MAX_BUILDINGS]; /* drawn as part of a baked chunk this frame */
+static signed char* s_defStatic;      /* per def: 0 unknown, 1 static, -1 animated */
+static bool s_recording;              /* DrawModelLit* append to the bake instead */
+
+/* which pieces of a building DrawBuildingImpl draws */
+typedef enum {
+    PIECES_ALL,
+    PIECES_STATIC,
+    PIECES_MOVING
+} Pieces;
+
+static Pieces s_pieces = PIECES_ALL;
+static bool DefIsStatic(int def);
+static int s_bakedLoc = -1, s_emissiveLoc[2] = {-1, -1};
+
 /* raylib's GL loader exports its function pointers; we need one call that
  * rlgl doesn't wrap: enabling depth-compare mode for hardware shadow PCF. */
 #if defined(_WIN32)
@@ -65,6 +104,76 @@ extern TTTexParamFn glad_glTexParameteri;
 
 bool IsShadowPass(void) {
     return s_shadowPass;
+}
+
+/* Gribb-Hartmann plane extraction from a raylib view*projection matrix */
+static Frustum FrustumFromMatrix(Matrix m) {
+    Vector4 r0 = {m.m0, m.m4, m.m8, m.m12}, r1 = {m.m1, m.m5, m.m9, m.m13};
+    Vector4 r2 = {m.m2, m.m6, m.m10, m.m14}, r3 = {m.m3, m.m7, m.m11, m.m15};
+    Frustum f;
+    f.plane[0] = (Vector4){r3.x + r0.x, r3.y + r0.y, r3.z + r0.z, r3.w + r0.w};
+    f.plane[1] = (Vector4){r3.x - r0.x, r3.y - r0.y, r3.z - r0.z, r3.w - r0.w};
+    f.plane[2] = (Vector4){r3.x + r1.x, r3.y + r1.y, r3.z + r1.z, r3.w + r1.w};
+    f.plane[3] = (Vector4){r3.x - r1.x, r3.y - r1.y, r3.z - r1.z, r3.w - r1.w};
+    f.plane[4] = (Vector4){r3.x + r2.x, r3.y + r2.y, r3.z + r2.z, r3.w + r2.w};
+    f.plane[5] = (Vector4){r3.x - r2.x, r3.y - r2.y, r3.z - r2.z, r3.w - r2.w};
+
+    for (int i = 0; i < 6; i++) {
+        Vector4* p = &f.plane[i];
+        float len = sqrtf(p->x * p->x + p->y * p->y + p->z * p->z);
+
+        if (len > 0) {
+            p->x /= len;
+            p->y /= len;
+            p->z /= len;
+            p->w /= len;
+        }
+    }
+
+    return f;
+}
+
+static void UpdateViewFrustum(void) {
+    const Camera3D* c = &G.rig.cam;
+    int w = GetRenderWidth(), h = GetRenderHeight();
+    double aspect = h > 0 ? (double)w / h : 1.0;
+    Matrix view = MatrixLookAt(c->position, c->target, c->up);
+    Matrix proj =
+        MatrixPerspective(c->fovy * DEG2RAD, aspect, RL_CULL_DISTANCE_NEAR, RL_CULL_DISTANCE_FAR);
+    s_viewFrustum = FrustumFromMatrix(MatrixMultiply(view, proj));
+}
+
+/* Is a bounding sphere inside the frustum of the pass being drawn? */
+bool RenderSphereVisible(Vector3 c, float r) {
+    for (int i = 0; i < 6; i++) {
+        const Vector4* p = &s_viewFrustum.plane[i];
+
+        /* in the shadow pass a caster just off screen can still shade what is on it */
+        float rr = s_shadowPass ? r + s_shadowReach : r;
+
+        if (p->x * c.x + p->y * c.y + p->z * c.z + p->w < -rr) {
+            return false;
+        }
+    }
+
+    if (s_shadowPass) {
+        for (int i = 0; i < 6; i++) {
+            const Vector4* p = &s_lightFrustum.plane[i];
+
+            if (p->x * c.x + p->y * c.y + p->z * c.z + p->w < -r) {
+                return false;
+            }
+        }
+    }
+
+    return true;
+}
+
+/* bounding sphere of a building; tall towers reach about 5 tiles up */
+static bool BuildingVisible(const Building* b) {
+    Vector3 c = BuildingCenter(b);
+    float half = 0.5f * sqrtf((float)(b->w * b->w + b->h * b->h));
+    return RenderSphereVisible((Vector3){c.x, 2.0f, c.z}, half + 3.5f);
 }
 
 /* ------------------------------------------------------------------ */
@@ -233,6 +342,9 @@ void RenderInit(void) {
         rlDisableTexture();
     }
 
+    s_bakedLoc = GetShaderLocation(ShaderLit(), "baked");
+    s_emissiveLoc[0] = GetShaderLocation(ShaderLit(), "emissive");
+    s_emissiveLoc[1] = GetShaderLocation(ShaderLitSkinned(), "emissive");
     s_bright = LoadPost("bright.fs");
     s_blur = LoadPost("blur.fs");
     s_composite = LoadPost("composite.fs");
@@ -305,6 +417,17 @@ void RenderInit(void) {
 
 void RenderUnload(void) {
     FreeTargets();
+
+    for (int cx = 0; cx < CHUNKS_X; cx++) {
+        for (int cz = 0; cz < CHUNKS_Z; cz++) {
+            BakeFree(&s_chunks[cx][cz].flat);
+            BakeFree(&s_chunks[cx][cz].solid);
+            s_chunks[cx][cz].built = false;
+        }
+    }
+
+    free(s_defStatic);
+    s_defStatic = NULL;
     UnloadShader(s_bright);
     UnloadShader(s_blur);
     UnloadShader(s_composite);
@@ -334,11 +457,13 @@ void RenderUnload(void) {
 /* Model drawing                                                        */
 /* ------------------------------------------------------------------ */
 void SetEmissive(Vector3 e) {
+    if (s_recording) {
+        return;
+    }
+
     s_emissive = e;
-    SetShaderValue(ShaderLit(), GetShaderLocation(ShaderLit(), "emissive"), &e,
-                   SHADER_UNIFORM_VEC3);
-    SetShaderValue(ShaderLitSkinned(), GetShaderLocation(ShaderLitSkinned(), "emissive"), &e,
-                   SHADER_UNIFORM_VEC3);
+    SetShaderValue(ShaderLit(), s_emissiveLoc[0], &e, SHADER_UNIFORM_VEC3);
+    SetShaderValue(ShaderLitSkinned(), s_emissiveLoc[1], &e, SHADER_UNIFORM_VEC3);
 }
 
 static void SwapShader(ModelEntry* e, bool depth) {
@@ -353,6 +478,14 @@ void DrawModelLit(int modelId, Vector3 pos, float yawDeg, float scale, Color tin
     ModelEntry* e = ModelGet(modelId);
 
     if (!e) {
+        return;
+    }
+
+    if (s_recording) {
+        Matrix m = MatrixMultiply(
+            MatrixMultiply(MatrixScale(scale, scale, scale), MatrixRotateY(yawDeg * DEG2RAD)),
+            MatrixTranslate(pos.x, pos.y, pos.z));
+        BakeAdd(&e->model, MatrixMultiply(e->model.transform, m));
         return;
     }
 
@@ -371,6 +504,11 @@ void DrawModelLitMatrix(int modelId, Matrix m, Color tint) {
     ModelEntry* e = ModelGet(modelId);
 
     if (!e) {
+        return;
+    }
+
+    if (s_recording) {
+        BakeAdd(&e->model, m);
         return;
     }
 
@@ -871,59 +1009,45 @@ static void GatherLights(void) {
 /* World drawing                                                        */
 /* ------------------------------------------------------------------ */
 static bool InView(Vector3 p, float extra) {
-    return Vector3Distance(p, G.rig.target) < G.rig.dist * 1.7f + 10 + extra;
+    return RenderSphereVisible(p, 0.6f + extra);
 }
 
-static void DrawWays(bool shadow) {
-    Vector3 cen = G.rig.target;
-    float range = G.rig.dist * 1.7f + 10;
-    int x0 = (int)fmaxf(0, cen.x - range), x1 = (int)fminf(MAP_W - 1, cen.x + range);
-    int z0 = (int)fmaxf(0, cen.z - range), z1 = (int)fminf(MAP_H - 1, cen.z + range);
+/* One way tile: the flat road/path piece, or the street lamp beside it.
+ * Only used while baking chunks. */
+static void DrawWayTile(int x, int z, bool flat) {
+    Tile* t = &G.tiles[x][z];
 
-    for (int x = x0; x <= x1; x++) {
-        for (int z = z0; z <= z1; z++) {
-            Tile* t = &G.tiles[x][z];
+    if (!t->way) {
+        return;
+    }
 
-            if (!t->way) {
-                continue;
-            }
+    int m = t->wayMask;
+    Vector3 p = {x + 0.5f, 0.0f, z + 0.5f};
 
-            if (shadow && t->way == WAY_ROAD && !t->decoLamp) {
-                continue;
-            }
-
-            int m = t->wayMask;
-            Vector3 p = {x + 0.5f, 0.0f, z + 0.5f};
-
-            if (t->way == WAY_ROAD) {
-                if (!shadow) {
-                    DrawModelLit(s_roadModel[m], p, s_roadRot[m] * 90.0f, 1.0f, WHITE);
-                }
-
-                if (t->decoLamp) {
-                    bool ew = m == 0xA;
-                    Vector3 lp =
-                        ew ? (Vector3){p.x, 0, p.z - 0.42f} : (Vector3){p.x - 0.42f, 0, p.z};
-                    DrawModelLit(s_lampModel, lp, ew ? 0.0f : 90.0f, 0.9f, WHITE);
-                }
-            } else {
-                int pm = m;
-
-                if (pm == 1 || pm == 4) {
-                    pm = 5;
-                }
-
-                if (pm == 2 || pm == 8) {
-                    pm = 10;
-                }
-
-                if (pm == 0) {
-                    pm = 5;
-                }
-
-                DrawModelLit(s_pathModel[pm], p, s_pathRot[pm] * 90.0f, 1.0f, WHITE);
-            }
+    if (t->way == WAY_ROAD) {
+        if (flat) {
+            DrawModelLit(s_roadModel[m], p, s_roadRot[m] * 90.0f, 1.0f, WHITE);
+        } else if (t->decoLamp) {
+            bool ew = m == 0xA;
+            Vector3 lp = ew ? (Vector3){p.x, 0, p.z - 0.42f} : (Vector3){p.x - 0.42f, 0, p.z};
+            DrawModelLit(s_lampModel, lp, ew ? 0.0f : 90.0f, 0.9f, WHITE);
         }
+    } else if (flat) {
+        int pm = m;
+
+        if (pm == 1 || pm == 4) {
+            pm = 5;
+        }
+
+        if (pm == 2 || pm == 8) {
+            pm = 10;
+        }
+
+        if (pm == 0) {
+            pm = 5;
+        }
+
+        DrawModelLit(s_pathModel[pm], p, s_pathRot[pm] * 90.0f, 1.0f, WHITE);
     }
 }
 
@@ -1023,7 +1147,10 @@ static void DrawBuildingImpl(const Building* b, int idx, bool shadow) {
         }
     }
 
-    if (d->partCount == 0 && d->variantCount > 0) {
+    bool windmill = strcmp(d->id, "windmill") == 0;
+
+    if (d->partCount == 0 && d->variantCount > 0 &&
+        (s_pieces == PIECES_ALL || (s_pieces == PIECES_MOVING) == windmill)) {
         int vi = b->variant % d->variantCount;
 
         if (vi < 0) {
@@ -1039,7 +1166,7 @@ static void DrawBuildingImpl(const Building* b, int idx, bool shadow) {
         Matrix m = MatrixMultiply(MatrixMultiply(MatrixScale(d->scale, d->scale * growth, d->scale),
                                                  MatrixRotateY(yawB * DEG2RAD)),
                                   MatrixTranslate(c.x, 0, c.z));
-        if (strcmp(d->id, "windmill") == 0) {
+        if (windmill) {
             m = MatrixMultiply(
                 MatrixMultiply(MatrixScale(d->scale, d->scale * growth, d->scale),
                                MatrixRotateY((yawB + sinf(G.time * 0.2f + idx) * 20) * DEG2RAD)),
@@ -1057,6 +1184,11 @@ static void DrawBuildingImpl(const Building* b, int idx, bool shadow) {
         ModelEntry* e = ModelGet(p->mid);
 
         if (!e) {
+            continue;
+        }
+
+        if (s_pieces != PIECES_ALL &&
+            (s_pieces == PIECES_MOVING) != (p->anim != ANIM_NONE || e->skinned)) {
             continue;
         }
 
@@ -1097,7 +1229,8 @@ static void DrawBuildingImpl(const Building* b, int idx, bool shadow) {
         DrawModelLitMatrix(p->mid, m, WHITE);
     }
 
-    if (d->ride != RIDE_NONE && d->ride != RIDE_PETS && b->built >= 1) {
+    if (d->ride != RIDE_NONE && d->ride != RIDE_PETS && b->built >= 1 &&
+        s_pieces != PIECES_STATIC) {
         DrawRide(b, d, growth);
     }
 
@@ -1145,26 +1278,180 @@ static void DrawBuildings(bool shadow) {
     for (int i = 0; i < G.buildingCount; i++) {
         Building* b = &G.buildings[i];
 
-        if (!b->alive) {
+        if (!b->alive || (s_inChunk[i] && DefIsStatic(b->def))) {
             continue;
         }
 
-        Vector3 c = BuildingCenter(b);
-
-        if (!InView(c, b->w + b->h)) {
+        if (!BuildingVisible(b)) {
             continue;
         }
 
-        if (shadow && Vector3Distance(c, G.rig.target) > G.rig.dist * 1.2f + 10) {
-            continue;
-        }
-
+        s_pieces = s_inChunk[i] ? PIECES_MOVING : PIECES_ALL;
         DrawBuilding(i, shadow);
+        s_pieces = PIECES_ALL;
+    }
+}
+
+/* ------------------------------------------------------------------ */
+/* Static chunks                                                        */
+/* ------------------------------------------------------------------ */
+static bool DefIsStatic(int def) {
+    if (!s_defStatic) {
+        s_defStatic = calloc(DEF_COUNT > 0 ? DEF_COUNT : 1, 1);
+    }
+
+    if (def < 0 || def >= DEF_COUNT) {
+        return false;
+    }
+
+    if (s_defStatic[def] == 0) {
+        const BuildingDef* d = &DEFS[def];
+        bool st = (d->ride == RIDE_NONE || d->ride == RIDE_PETS) && strcmp(d->id, "windmill") != 0;
+
+        for (int i = 0; i < d->partCount && st; i++) {
+            const ModelEntry* e = ModelGet(d->parts[i].mid);
+            st = d->parts[i].anim == ANIM_NONE && !(e && e->skinned);
+        }
+
+        s_defStatic[def] = st ? 1 : -1;
+    }
+
+    return s_defStatic[def] > 0;
+}
+
+/* Finished buildings that are not glowing (selected, burning) have their
+ * still pieces baked; any moving pieces are still drawn every frame. */
+static bool BuildingBakeable(int i) {
+    const Building* b = &G.buildings[i];
+    return b->alive && b->built >= 1 && b->onFire <= 0 && i != G.ui.selectedBuilding;
+}
+
+static unsigned Mix(unsigned h, unsigned v) {
+    return (h ^ v) * 16777619u;
+}
+
+static void BakeChunk(int cx, int cz) {
+    Chunk* c = &s_chunks[cx][cz];
+    int x0 = cx * CHUNK, z0 = cz * CHUNK;
+    int x1 = x0 + CHUNK < MAP_W ? x0 + CHUNK : MAP_W, z1 = z0 + CHUNK < MAP_H ? z0 + CHUNK : MAP_H;
+    BakeFree(&c->flat);
+    BakeFree(&c->solid);
+    s_recording = true;
+
+    BakeBegin();
+
+    for (int x = x0; x < x1; x++) {
+        for (int z = z0; z < z1; z++) {
+            DrawWayTile(x, z, true);
+        }
+    }
+
+    BakeEnd(&c->flat);
+    BakeBegin();
+
+    for (int x = x0; x < x1; x++) {
+        for (int z = z0; z < z1; z++) {
+            DrawWayTile(x, z, false);
+        }
+    }
+
+    s_pieces = PIECES_STATIC;
+
+    for (int i = 0; i < G.buildingCount; i++) {
+        const Building* b = &G.buildings[i];
+
+        if (s_inChunk[i] && b->x / CHUNK == cx && b->z / CHUNK == cz) {
+            DrawBuildingImpl(b, i, false);
+        }
+    }
+
+    s_pieces = PIECES_ALL;
+
+    BakeEnd(&c->solid);
+    s_recording = false;
+}
+
+/* Re-bake every chunk whose contents changed since last frame. */
+static void UpdateChunks(void) {
+    static unsigned hash[CHUNKS_X][CHUNKS_Z];
+    unsigned seed = Mix(2166136261u, G.season == SEASON_WINTER);
+
+    for (int cx = 0; cx < CHUNKS_X; cx++) {
+        for (int cz = 0; cz < CHUNKS_Z; cz++) {
+            hash[cx][cz] = seed;
+        }
+    }
+
+    for (int x = 0; x < MAP_W; x++) {
+        for (int z = 0; z < MAP_H; z++) {
+            const Tile* t = &G.tiles[x][z];
+
+            if (t->way) {
+                unsigned* h = &hash[x / CHUNK][z / CHUNK];
+                *h = Mix(Mix(*h, (unsigned)(x * MAP_H + z)),
+                         (unsigned)(t->way | t->wayMask << 4 | t->decoLamp << 8));
+            }
+        }
+    }
+
+    for (int i = 0; i < G.buildingCount; i++) {
+        const Building* b = &G.buildings[i];
+        s_inChunk[i] = BuildingBakeable(i);
+
+        if (s_inChunk[i]) {
+            unsigned* h = &hash[b->x / CHUNK][b->z / CHUNK];
+            *h = Mix(Mix(Mix(*h, (unsigned)i), (unsigned)b->def),
+                     (unsigned)(b->x | b->z << 8 | b->rot << 16) ^ (unsigned)b->variant << 20);
+        }
+    }
+
+    for (int cx = 0; cx < CHUNKS_X; cx++) {
+        for (int cz = 0; cz < CHUNKS_Z; cz++) {
+            Chunk* c = &s_chunks[cx][cz];
+
+            if (!c->built || c->hash != hash[cx][cz]) {
+                BakeChunk(cx, cz);
+                c->hash = hash[cx][cz];
+                c->built = true;
+            }
+        }
+    }
+}
+
+static bool BoxVisible(const BoundingBox* b) {
+    Vector3 c = Vector3Scale(Vector3Add(b->min, b->max), 0.5f);
+    return RenderSphereVisible(c, Vector3Distance(b->min, b->max) * 0.5f);
+}
+
+static void DrawChunks(bool shadow) {
+    Shader sh = shadow ? ShaderDepth() : ShaderLit();
+    int on = 1, off = 0;
+
+    if (!shadow) {
+        SetShaderValue(sh, s_bakedLoc, &on, SHADER_UNIFORM_INT);
+    }
+
+    for (int cx = 0; cx < CHUNKS_X; cx++) {
+        for (int cz = 0; cz < CHUNKS_Z; cz++) {
+            Chunk* c = &s_chunks[cx][cz];
+
+            if (!shadow && c->flat.ready && BoxVisible(&c->flat.box)) {
+                BakeDraw(&c->flat, sh);
+            }
+
+            if (c->solid.ready && BoxVisible(&c->solid.box)) {
+                BakeDraw(&c->solid, sh);
+            }
+        }
+    }
+
+    if (!shadow) {
+        SetShaderValue(sh, s_bakedLoc, &off, SHADER_UNIFORM_INT);
     }
 }
 
 static void DrawSceneGeometry(bool shadow) {
-    DrawWays(shadow);
+    DrawChunks(shadow);
     DrawBuildings(shadow);
     CitizenDrawAll(shadow);
     VehiclesDraw(shadow);
@@ -1177,16 +1464,30 @@ static void ShadowPass(const Env* env) {
     }
 
     Camera3D lc = {0};
-    float span = G.rig.dist * 1.5f + 10;
-    lc.target = G.rig.target;
-    lc.position = Vector3Subtract(G.rig.target, Vector3Scale(env->sunDir, 60));
+
+    /* The box is a fixed size per zoom step and does not turn with the camera,
+     * and it moves in whole shadow-map texels: shadow edges then stay put
+     * while the camera pans, zooms or orbits instead of crawling. */
+    float span = ceilf((G.rig.dist * 1.5f + 10) / 4.0f) * 4.0f;
+    Vector3 dir = env->sunDir;
     lc.up = (Vector3){0, 1, 0};
 
-    if (fabsf(env->sunDir.y) > 0.99f) {
+    if (fabsf(dir.y) > 0.99f) {
         lc.up = (Vector3){0, 0, 1};
     }
 
+    Vector3 right = Vector3Normalize(Vector3CrossProduct(dir, lc.up));
+    Vector3 up = Vector3CrossProduct(right, dir);
+    float texel = span * 2 / SHADOW_SIZE;
+    float a = Vector3DotProduct(G.rig.target, right), b = Vector3DotProduct(G.rig.target, up);
+    lc.target =
+        Vector3Add(G.rig.target, Vector3Add(Vector3Scale(right, floorf(a / texel) * texel - a),
+                                            Vector3Scale(up, floorf(b / texel) * texel - b)));
+    lc.position = Vector3Subtract(lc.target, Vector3Scale(dir, 60));
     lc.fovy = span * 2;
+
+    float horiz = sqrtf(dir.x * dir.x + dir.z * dir.z);
+    s_shadowReach = fminf(14.0f, 5.0f * horiz / fmaxf(fabsf(dir.y), 0.05f)) + 0.5f;
     lc.projection = CAMERA_ORTHOGRAPHIC;
     s_shadowPass = true;
     BeginTextureMode(s_shadow);
@@ -1196,6 +1497,7 @@ static void ShadowPass(const Env* env) {
     Matrix view = rlGetMatrixModelview();
     Matrix proj = rlGetMatrixProjection();
     s_lightVP = MatrixMultiply(view, proj);
+    s_lightFrustum = FrustumFromMatrix(s_lightVP);
     DrawSceneGeometry(true);
     EndMode3D();
     EndTextureMode();
@@ -1282,7 +1584,7 @@ static void DrawContactShadows(void) {
 
         Vector3 c = BuildingCenter(b);
 
-        if (!InView(c, b->w + b->h)) {
+        if (!RenderSphereVisible(c, 0.75f * (b->w + b->h))) {
             continue;
         }
 
@@ -1514,6 +1816,8 @@ void RenderWorld(void) {
         }
     }
 
+    UpdateChunks();
+    UpdateViewFrustum();
     s_postActive = G.settings.postfx;
 
     if (s_postActive && !EnsureTargets()) {

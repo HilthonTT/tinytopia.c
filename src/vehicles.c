@@ -370,11 +370,7 @@ void VehiclesDraw(bool shadowPass) {
             continue;
         }
 
-        if (Vector3Distance(v->pos, G.rig.target) > G.rig.dist * 1.6f + 12) {
-            continue;
-        }
-
-        if (shadowPass && Vector3Distance(v->pos, G.rig.target) > 30) {
+        if (!RenderSphereVisible(Vector3Add(v->pos, (Vector3){0, 0.15f, 0}), 0.45f)) {
             continue;
         }
 
@@ -520,11 +516,7 @@ void PetsDraw(bool shadowPass) {
             }
         }
 
-        if (Vector3Distance(p->pos, G.rig.target) > G.rig.dist * 1.6f + 10) {
-            continue;
-        }
-
-        if (shadowPass && Vector3Distance(p->pos, G.rig.target) > 25) {
+        if (!RenderSphereVisible(Vector3Add(p->pos, (Vector3){0, 0.1f, 0}), 0.2f)) {
             continue;
         }
 

@@ -3,6 +3,7 @@
 #include <string.h>
 
 #include "game.h"
+#include "rlgl.h"
 
 #define MAX_MODELS   2600
 #define MAX_TEXTURES 512
@@ -453,6 +454,19 @@ ModelEntry* ModelGet(int id) {
     }
 
     e->bounds = GetModelBoundingBox(e->model);
+
+    /* Mipmapped, anisotropic sampling: without it fine texture detail
+     * (windows, signs) shimmers and crawls whenever the camera moves. */
+    for (int m = 0; m < e->model.materialCount; m++) {
+        Texture2D* t = &e->model.materials[m].maps[MATERIAL_MAP_DIFFUSE].texture;
+
+        if (t->id > 0 && t->id != rlGetTextureIdDefault() && t->mipmaps <= 1) {
+            GenTextureMipmaps(t);
+            SetTextureFilter(*t, TEXTURE_FILTER_TRILINEAR);
+            SetTextureFilter(*t, TEXTURE_FILTER_ANISOTROPIC_8X);
+        }
+    }
+
     e->skinned = e->model.boneCount > 0;
 
     for (int m = 0; m < e->model.materialCount; m++) {

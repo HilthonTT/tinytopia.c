@@ -587,6 +587,19 @@ void     DrawModelLit(int modelId, Vector3 pos, float yawDeg, float scale, Color
 void     DrawModelLitMatrix(int modelId, Matrix m, Color tint);
 void     SetEmissive(Vector3 e);
 bool     IsShadowPass(void);
+bool     RenderSphereVisible(Vector3 c, float r);
+
+/* batch.c: merge static model instances into a few large meshes */
+typedef struct {
+    Model model;
+    BoundingBox box;
+    bool ready;
+} BakedModel;
+void     BakeBegin(void);
+void     BakeAdd(const Model *model, Matrix xf);
+bool     BakeEnd(BakedModel *out);
+void     BakeDraw(const BakedModel *b, Shader shader);
+void     BakeFree(BakedModel *b);
 Ray      MouseRay(void);
 bool     PickTile(int *x, int *z);
 

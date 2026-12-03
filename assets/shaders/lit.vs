@@ -3,6 +3,7 @@ in vec3 vertexPosition;
 in vec2 vertexTexCoord;
 in vec3 vertexNormal;
 in vec4 vertexColor;
+in vec2 vertexTexCoord2;     // baked meshes: xz origin of the instance
 #ifdef SKINNED
 in vec4 vertexBoneIds;
 in vec4 vertexBoneWeights;
@@ -12,6 +13,7 @@ uniform mat4 boneMatrices[MAX_BONE_NUM];
 uniform mat4 mvp;
 uniform mat4 matModel;
 uniform mat4 matNormal;     // transpose(inverse(matModel)), set by raylib
+uniform int baked;          // 1 while drawing static-batched chunks
 out vec3 fragPosition;
 out vec2 fragTexCoord;
 out vec4 fragColor;
@@ -35,6 +37,7 @@ void main()
     fragTexCoord = vertexTexCoord;
     fragColor = vertexColor;
     fragNormal = normalize(mat3(matNormal)*nrm.xyz);
-    objOrigin = (matModel*vec4(0.0, 0.0, 0.0, 1.0)).xyz;
+    objOrigin = baked == 1 ? vec3(vertexTexCoord2.x, 0.0, vertexTexCoord2.y)
+                           : (matModel*vec4(0.0, 0.0, 0.0, 1.0)).xyz;
     gl_Position = mvp*pos;
 }
