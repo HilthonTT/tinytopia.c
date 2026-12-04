@@ -425,8 +425,59 @@ static void Hourly(void) {
 
     bool workAvailable = jobless < 3 + adults / 10;
 
-    if (free > 0 && hour >= 7 && hour <= 21 && appeal > 55 && e->money >= 0 && workAvailable) {
+    /* crowded homes push capacity - residents below the real number of free
+     * beds; newcomers only take homes that are not full, so count those */
+    static int count[MAX_BUILDINGS];
+    memset(count, 0, sizeof(count));
+
+    for (int i = 0; i < MAX_CITIZENS; i++) {
+        const Citizen* c = &G.citizens[i];
+
+        if (c->alive && c->npc == 0 && c->home >= 0 && c->home < MAX_BUILDINGS) {
+            count[c->home]++;
+        }
+    }
+
+    free = 0;
+
+    for (int i = 0; i < G.buildingCount; i++) {
+        const Building* b = &G.buildings[i];
+
+        if (b->alive && DEFS[b->def].kind == KIND_HOME && b->built >= 1 && b->entX >= 0 &&
+            count[i] < DEFS[b->def].capacity) {
+            free += DEFS[b->def].capacity - count[i];
+        }
+    }
+
+    G.housing.freeBeds = free;
+    bool wantIn = hour >= 7 && hour <= 21 && appeal > 55 && e->money >= 0 && workAvailable;
+    Housing* hs = &G.housing;
+
+    /* people who would move here but find no home join a waiting list; it
+     * empties into the town as soon as homes are built, and people give up on
+     * it when the town stops being appealing or has no work */
+    if (wantIn && free <= 0) {
+        float cap = 10 + e->population * 0.2f;
+        hs->waiting = fminf(cap, hs->waiting + (appeal > 72 ? 1.0f : 0.5f));
+
+        if (hs->waiting >= 5 && e->dayIndex > hs->nagDay && hour >= 9) {
+            hs->nagDay = e->dayIndex;
+            Notify(TextFormat("%d people want to move here. Build more homes!", (int)hs->waiting),
+                   EMO_EXCLAIM, GOLD, -1, -1);
+        }
+    } else if (!wantIn && hour >= 7 && hour <= 21) {
+        hs->waiting *= 0.9f;
+
+        if (hs->waiting < 0.5f) {
+            hs->waiting = 0;
+        }
+    }
+
+    if (free > 0 && wantIn) {
         int arrivals = 1 + (appeal > 72 ? RandInt(0, 2) : 0) + (free > 20 && appeal > 65 ? 1 : 0);
+        int queued = (int)hs->waiting < 3 ? (int)hs->waiting : 3;
+        arrivals += queued;
+        hs->waiting -= (float)queued;
 
         for (int a = 0; a < arrivals && free > 0; a++) {
             /* pick a home with room */

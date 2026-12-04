@@ -92,7 +92,13 @@ typedef struct {
     int lightCount, lightPosRadius, lightColor;
 } LitLocs;
 
-enum { LIT_PLAIN, LIT_SKINNED, LIT_WATER, LIT_COUNT };
+enum {
+    LIT_PLAIN,
+    LIT_SKINNED,
+    LIT_WATER,
+    LIT_COUNT
+};
+
 static LitLocs s_litLocs[LIT_COUNT];
 
 static LitLocs CacheLitLocs(Shader s) {
@@ -1031,10 +1037,8 @@ static void GatherLights(void) {
         SetShaderValue(sh[s], s_litLocs[s].lightCount, &count, SHADER_UNIFORM_INT);
 
         if (count > 0) {
-            SetShaderValueV(sh[s], s_litLocs[s].lightPosRadius, pr,
-                            SHADER_UNIFORM_VEC4, count);
-            SetShaderValueV(sh[s], s_litLocs[s].lightColor, lc, SHADER_UNIFORM_VEC3,
-                            count);
+            SetShaderValueV(sh[s], s_litLocs[s].lightPosRadius, pr, SHADER_UNIFORM_VEC4, count);
+            SetShaderValueV(sh[s], s_litLocs[s].lightColor, lc, SHADER_UNIFORM_VEC3, count);
         }
     }
 }

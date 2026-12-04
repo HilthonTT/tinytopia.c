@@ -308,6 +308,122 @@ static int ResidentCount(int b) {
     return n;
 }
 
+/* Residents per home, refreshed hourly (and on move-outs) so per-frame code
+ * can ask whether a home is crowded without scanning every citizen. */
+static int s_homeCount[MAX_BUILDINGS];
+
+static bool IsHome(const Building* b) {
+    return BuildingWorks(b) && DEFS[b->def].kind == KIND_HOME;
+}
+
+static bool HomeCrowded(int b) {
+    return b >= 0 && s_homeCount[b] > DEFS[G.buildings[b].def].capacity;
+}
+
+static void CountHomes(void) {
+    memset(s_homeCount, 0, sizeof(s_homeCount));
+
+    for (int i = 0; i < MAX_CITIZENS; i++) {
+        const Citizen* c = &G.citizens[i];
+
+        if (c->alive && c->npc == 0 && c->home >= 0 && c->home < MAX_BUILDINGS) {
+            s_homeCount[c->home]++;
+        }
+    }
+}
+
+/* The free home nearest to building `from`, or -1. */
+static int NearestFreeHome(int from) {
+    const Building* o = &G.buildings[from];
+    int best = -1;
+    int bd = 1 << 30;
+
+    for (int i = 0; i < G.buildingCount; i++) {
+        const Building* b = &G.buildings[i];
+
+        if (i == from || !IsHome(b) || s_homeCount[i] >= DEFS[b->def].capacity) {
+            continue;
+        }
+
+        int d = abs(b->x - o->x) + abs(b->z - o->z);
+
+        if (d < bd) {
+            bd = d;
+            best = i;
+        }
+    }
+
+    return best;
+}
+
+static int HomeOverflow(int b) {
+    int over = b >= 0 ? s_homeCount[b] - DEFS[G.buildings[b].def].capacity : 0;
+    return over > 0 ? over : 0;
+}
+
+/* Single adults in a crowded home want a place of their own. */
+static bool WantsOwnHome(const Citizen* c) {
+    return c->alive && c->npc == 0 && c->age >= 18 && c->partner < 0 && HomeCrowded(c->home);
+}
+
+/* Hourly: refresh the housing numbers; in the morning, single adults leave
+ * crowded homes for a free one if there is any. */
+static void HousingHourly(int hour) {
+    CountHomes();
+    Housing* h = &G.housing;
+    h->crowded = 0;
+    h->freeBeds = 0;
+
+    for (int i = 0; i < G.buildingCount; i++) {
+        const Building* b = &G.buildings[i];
+
+        if (!IsHome(b)) {
+            continue;
+        }
+
+        int cap = DEFS[b->def].capacity;
+        h->crowded += s_homeCount[i] > cap;
+        h->freeBeds += s_homeCount[i] < cap ? cap - s_homeCount[i] : 0;
+    }
+
+    /* only as many people want out of a home as it is over capacity */
+    static int wanting[MAX_BUILDINGS];
+    memset(wanting, 0, sizeof(wanting));
+    h->wantOwn = 0;
+
+    for (int i = 0; i < MAX_CITIZENS; i++) {
+        Citizen* c = &G.citizens[i];
+
+        if (!WantsOwnHome(c) || wanting[c->home] >= HomeOverflow(c->home)) {
+            continue;
+        }
+
+        if (hour == 9 && RandF() < 0.5f) {
+            int to = NearestFreeHome(c->home);
+
+            if (to >= 0) {
+                int from = c->home;
+                s_homeCount[from]--;
+                s_homeCount[to]++;
+                h->freeBeds--;
+                h->crowded -= !HomeCrowded(from);
+                c->home = to;
+                CitizenThink(c, "Finally, a place of my own!", EMO_STAR);
+                Notify(TextFormat("%s moved out of a crowded %s into %s.", c->name,
+                                  G.buildings[from].name, G.buildings[to].name),
+                       EMO_HAPPY, LIME, to, i);
+                LogEvent("%s moved into a place of their own", c->name);
+                continue;
+            }
+
+            CitizenThink(c, "I need my own place, but there are no free homes!", EMO_SAD);
+        }
+
+        wanting[c->home]++;
+        h->wantOwn++;
+    }
+}
+
 Vector3 CitizenHeadPos(const Citizen* c) {
     float s = c->age < 16 ? 0.3f : 0.42f;
     return (Vector3){c->pos.x, c->pos.y + 0.75f * s / 0.42f * 0.42f + 0.1f, c->pos.z};
@@ -1522,10 +1638,24 @@ static void UpdateNeeds(Citizen* c, float dtMin) {
 
         env += t->coverage[SERVICE_POLICE] * 6 + t->coverage[SERVICE_FIRE] * 4 +
                t->coverage[SERVICE_HEALTH] * 4;
+
+        /* a crowded home is hard to relax in */
+        bool cramped = c->state == CS_HOME && HomeCrowded(c->home);
+
+        if (cramped) {
+            /* one extra person hurts a small house more than a big tower */
+            env -= 40.0f * (float)HomeOverflow(c->home) /
+                   (float)DEFS[G.buildings[c->home].def].capacity;
+        }
+
         c->needs[NEED_COMFORT] = Lerp(c->needs[NEED_COMFORT], fminf(100, env), Clamp01(hr * 0.6f));
 
         if (t->pollution > 2.0f && RandF() < 0.002f * dtMin) {
             CitizenThink(c, "Ugh, the air here stinks!", EMO_CLOUD);
+        }
+
+        if (cramped && RandF() < 0.002f * dtMin) {
+            CitizenThink(c, "It's so cramped at home...", EMO_SWIRL);
         }
 
         if (t->beauty > 6.0f && RandF() < 0.0015f * dtMin) {
@@ -1672,6 +1802,8 @@ static void Die(Citizen* c) {
 }
 
 void CitizensHourly(void) {
+    HousingHourly((int)(G.eco.minuteOfDay / 60));
+
     /* job market */
     for (int i = 0; i < MAX_CITIZENS; i++) {
         Citizen* c = &G.citizens[i];
@@ -1757,7 +1889,11 @@ static void Daily(Citizen* c) {
         c->home >= 0 && RandF() < 0.10f) {
         Building* h = &G.buildings[c->home];
 
-        if (ResidentCount(c->home) < DEFS[h->def].capacity) {
+        /* a family may grow past its home's capacity: the home gets crowded,
+         * and single adults there will look for a place of their own */
+        int n = ResidentCount(c->home), cap = DEFS[h->def].capacity;
+
+        if (n < cap + HOME_CROWD_EXTRA && (n < cap || RandF() < 0.5f)) {
             int k = CitizenSpawn(c->home, false);
 
             if (k >= 0) {

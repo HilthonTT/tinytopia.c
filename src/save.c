@@ -9,7 +9,7 @@
 #include "game.h"
 
 #define SAVE_MAGIC   0x504F5454u /* "TTOP" */
-#define SAVE_VERSION 3           /* 2: town requests, 3: policies */
+#define SAVE_VERSION 4           /* 2: town requests, 3: policies, 4: housing demand */
 
 static void WStr(FILE* f, const char* s) {
     int n = (int)strlen(s);
@@ -80,6 +80,7 @@ bool SaveGame(const char* path) {
     fwrite(G.log, sizeof(G.log), 1, f);
     fwrite(&G.town, sizeof(G.town), 1, f);
     fwrite(&G.policies, sizeof(G.policies), 1, f);
+    fwrite(&G.housing, sizeof(G.housing), 1, f);
     bool ok = !ferror(f);
 
     if (fclose(f) != 0) {
@@ -521,6 +522,15 @@ bool LoadGame(const char* path) {
     }
 
     G.policies &= (1u << POLICY_COUNT) - 1;
+
+    /* version 4 adds the housing waiting list; older saves start with an empty one */
+    if (ver >= 4 && fread(&G.housing, sizeof(G.housing), 1, f) != 1) {
+        memset(&G.housing, 0, sizeof(G.housing));
+    }
+
+    if (!(G.housing.waiting >= 0 && G.housing.waiting <= MAX_CITIZENS)) {
+        G.housing.waiting = 0;
+    }
 
     fclose(f);
 

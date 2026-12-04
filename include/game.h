@@ -424,6 +424,18 @@ typedef enum {
     POLICY_COUNT
 } PolicyId;
 
+/* Housing demand (economy.c, citizens.c), saved since version 4. Homes hold up
+ * to their capacity; babies may push a family past it, which makes it crowded. */
+#define HOME_CROWD_EXTRA 2  /* residents a home can hold beyond its capacity */
+
+typedef struct {
+    float waiting;          /* would-be newcomers queued for a free home */
+    int crowded;            /* homes over capacity (refreshed hourly) */
+    int wantOwn;            /* adults in a crowded home who want their own place */
+    int freeBeds;           /* empty places in homes that are not full */
+    int nagDay;             /* day of the last "build more homes" notice */
+} Housing;
+
 typedef struct {
     ScreenId screen;
     Tile tiles[MAP_W][MAP_H];
@@ -439,6 +451,7 @@ typedef struct {
     Economy eco;
     Town town;
     unsigned policies;      /* bitmask of enacted PolicyId (saved since version 3) */
+    Housing housing;
     CameraRig rig;
     UiState ui;
     Settings settings;

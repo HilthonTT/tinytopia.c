@@ -194,10 +194,12 @@ int main(int argc, char** argv) {
 
                 printf(
                     "day %2d %-6s pop %3d happy %5.1f money %9.0f in %7.0f out %7.0f "
-                    "rating %4.1f bld %d births %d deaths %d left %d arrived %d\n",
+                    "rating %4.1f bld %d births %d deaths %d left %d arrived %d "
+                    "waiting %d crowded %d wantOwn %d\n",
                     G.eco.dayIndex + 1, SeasonName(G.season), G.eco.population, G.eco.avgHappiness,
                     G.eco.money, G.eco.incomeYesterday, G.eco.expensesYesterday, G.eco.rating,
-                    alive, G.eco.births, G.eco.deaths, G.eco.departures, G.eco.arrivals);
+                    alive, G.eco.births, G.eco.deaths, G.eco.departures, G.eco.arrivals,
+                    (int)G.housing.waiting, G.housing.crowded, G.housing.wantOwn);
                 if (getenv("TT_DEBUG")) {
                     for (int c = 0; c < MAX_CITIZENS; c++) {
                         Citizen* z = &G.citizens[c];

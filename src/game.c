@@ -63,6 +63,7 @@ void GameNew(const char* townName, const char* flag, unsigned seed) {
     EconomyInit();
     RequestsReset();
     G.policies = 0;
+    memset(&G.housing, 0, sizeof(G.housing));
     snprintf(G.eco.townName, sizeof(G.eco.townName), "%s",
              townName && townName[0] ? townName : "Tinytopia");
     snprintf(G.eco.flag, sizeof(G.eco.flag), "%s", flag ? flag : "BE");

@@ -698,13 +698,20 @@ static void TopBar(void) {
 
     /* stat groups share the space between the name and the speed buttons */
     float net = G.eco.incomeYesterday - G.eco.expensesYesterday;
-    int freeHomes = G.eco.housingTotal - G.eco.population;
+    int freeHomes = G.housing.freeBeds;
+    int waiting = (int)G.housing.waiting + G.housing.wantOwn;
     char money[32], netStr[40], popStr[16], homes[48], happy[16], rating[24], clock[16], day[32];
     snprintf(money, sizeof money, "%s", FmtMoney(G.eco.money));
     snprintf(netStr, sizeof netStr, "%s%s/day", net >= 0 ? "+" : "", FmtMoney(net));
     snprintf(popStr, sizeof popStr, "%d", G.eco.population);
 
-    if (G.town.jobless > 0) {
+    Color homesCol = COL_DIM;
+
+    if (freeHomes <= 0 && waiting > 0) {
+        /* demand the player can act on: build homes */
+        snprintf(homes, sizeof homes, "%d waiting for homes", waiting);
+        homesCol = COL_GOLD;
+    } else if (G.town.jobless > 0) {
         snprintf(homes, sizeof homes, "%d homes, %d jobless", freeHomes > 0 ? freeHomes : 0,
                  G.town.jobless);
     } else {
@@ -719,7 +726,7 @@ static void TopBar(void) {
     StatBlock blocks[4] = {
         {TexGet("ui/mobile/icon_money.png"), 30, COL_GOLD, money,
          G.eco.money < 0 ? COL_BAD : COL_TEXT, netStr, net >= 0 ? COL_GOOD : COL_BAD},
-        {TexGet("ui/boardgame/players.png"), 32, WHITE, popStr, COL_TEXT, homes, COL_DIM},
+        {TexGet("ui/boardgame/players.png"), 32, WHITE, popStr, COL_TEXT, homes, homesCol},
         {EmoteTex(MoodEmote(G.eco.avgHappiness)), 34, WHITE, happy,
          G.eco.avgHappiness > 60 ? COL_GOOD : (G.eco.avgHappiness > 35 ? COL_GOLD : COL_BAD),
          rating, COL_DIM},
