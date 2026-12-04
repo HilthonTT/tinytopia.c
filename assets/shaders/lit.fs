@@ -69,7 +69,11 @@ void main()
     vec3 L = -sunDir;
     vec3 V = normalize(viewPos - fragPosition);
     float ndl = max(dot(n, L), 0.0);
-    float sh = mix(1.0, ShadowFactor(n, ndl), shadowStrength);
+    // facing away from the sun past the diffuse wrap, diff and spec are both 0,
+    // so the shadow term cannot change the result: skip the 12 shadow taps
+    float sh = 1.0;
+    if (shadowStrength > 0.0 && dot(n, L) > -0.15)
+        sh = mix(1.0, ShadowFactor(n, ndl), shadowStrength);
 
     // cheap ambient occlusion: darken the base of walls and the undersides of things
     float height = fragPosition.y;

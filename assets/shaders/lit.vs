@@ -24,13 +24,20 @@ void main()
     vec4 pos = vec4(vertexPosition, 1.0);
     vec4 nrm = vec4(vertexNormal, 0.0);
 #ifdef SKINNED
-    int b0 = int(vertexBoneIds.x), b1 = int(vertexBoneIds.y), b2 = int(vertexBoneIds.z), b3 = int(vertexBoneIds.w);
-    vec4 sp = vertexBoneWeights.x*(boneMatrices[b0]*pos) + vertexBoneWeights.y*(boneMatrices[b1]*pos)
-            + vertexBoneWeights.z*(boneMatrices[b2]*pos) + vertexBoneWeights.w*(boneMatrices[b3]*pos);
-    vec4 sn = vertexBoneWeights.x*(boneMatrices[b0]*nrm) + vertexBoneWeights.y*(boneMatrices[b1]*nrm)
-            + vertexBoneWeights.z*(boneMatrices[b2]*nrm) + vertexBoneWeights.w*(boneMatrices[b3]*nrm);
-    float wsum = vertexBoneWeights.x + vertexBoneWeights.y + vertexBoneWeights.z + vertexBoneWeights.w;
-    if (wsum > 0.001) { pos = vec4(sp.xyz, 1.0); nrm = vec4(sn.xyz, 0.0); }
+    vec4 w = vertexBoneWeights;
+    float wsum = w.x + w.y + w.z + w.w;
+    if (wsum > 0.001)
+    {
+        // blend the bone matrices once, then transform position and normal with
+        // the result; dividing by wsum keeps slightly-off exported weights from
+        // shrinking the mesh. Normals use the bone matrix directly, which is
+        // correct as long as bones carry no non-uniform scale.
+        w /= wsum;
+        int b0 = int(vertexBoneIds.x), b1 = int(vertexBoneIds.y), b2 = int(vertexBoneIds.z), b3 = int(vertexBoneIds.w);
+        mat4 skin = w.x*boneMatrices[b0] + w.y*boneMatrices[b1] + w.z*boneMatrices[b2] + w.w*boneMatrices[b3];
+        pos = vec4((skin*pos).xyz, 1.0);
+        nrm = vec4(mat3(skin)*nrm.xyz, 0.0);
+    }
 #endif
     vec4 world = matModel*pos;
     fragPosition = world.xyz;

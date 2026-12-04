@@ -84,6 +84,37 @@ static Pieces s_pieces = PIECES_ALL;
 static bool DefIsStatic(int def);
 static int s_bakedLoc = -1, s_emissiveLoc[2] = {-1, -1};
 
+/* Uniform locations used every frame, looked up once in RenderInit instead of
+ * by name each frame. Index 0 = lit, 1 = lit skinned, 2 = water. */
+typedef struct {
+    int sunDir, sunColor, ambientSky, ambientGround, fogColor, fogDensity, viewPos;
+    int shadowStrength, lightVP, time, postEnabled, windowGlow;
+    int lightCount, lightPosRadius, lightColor;
+} LitLocs;
+
+enum { LIT_PLAIN, LIT_SKINNED, LIT_WATER, LIT_COUNT };
+static LitLocs s_litLocs[LIT_COUNT];
+
+static LitLocs CacheLitLocs(Shader s) {
+    return (LitLocs){
+        .sunDir = GetShaderLocation(s, "sunDir"),
+        .sunColor = GetShaderLocation(s, "sunColor"),
+        .ambientSky = GetShaderLocation(s, "ambientSky"),
+        .ambientGround = GetShaderLocation(s, "ambientGround"),
+        .fogColor = GetShaderLocation(s, "fogColor"),
+        .fogDensity = GetShaderLocation(s, "fogDensity"),
+        .viewPos = GetShaderLocation(s, "viewPos"),
+        .shadowStrength = GetShaderLocation(s, "shadowStrength"),
+        .lightVP = GetShaderLocation(s, "lightVP"),
+        .time = GetShaderLocation(s, "time"),
+        .postEnabled = GetShaderLocation(s, "postEnabled"),
+        .windowGlow = GetShaderLocation(s, "windowGlow"),
+        .lightCount = GetShaderLocation(s, "lightCount"),
+        .lightPosRadius = GetShaderLocation(s, "lightPosRadius"),
+        .lightColor = GetShaderLocation(s, "lightColor"),
+    };
+}
+
 /* raylib's GL loader exports its function pointers; we need one call that
  * rlgl doesn't wrap: enabling depth-compare mode for hardware shadow PCF. */
 #if defined(_WIN32)
@@ -373,6 +404,9 @@ void RenderInit(void) {
     UnloadFileText(fs);
     s_water = LoadModelFromMesh(GenMeshPlane(MAP_W + 260, MAP_H + 260, 8, 8));
     s_water.materials[0].shader = s_waterShader;
+    s_litLocs[LIT_PLAIN] = CacheLitLocs(ShaderLit());
+    s_litLocs[LIT_SKINNED] = CacheLitLocs(ShaderLitSkinned());
+    s_litLocs[LIT_WATER] = CacheLitLocs(s_waterShader);
 
     /* sky */
     s_skyShader = LoadShader(AssetPath("shaders/sky.vs"), AssetPath("shaders/sky.fs"));
@@ -870,21 +904,21 @@ static Env ComputeEnv(void) {
     return e;
 }
 
-static void ApplyEnv(Shader s, const Env* e) {
-    SetShaderValue(s, GetShaderLocation(s, "sunDir"), &e->sunDir, SHADER_UNIFORM_VEC3);
-    SetShaderValue(s, GetShaderLocation(s, "sunColor"), &e->sunColor, SHADER_UNIFORM_VEC3);
-    SetShaderValue(s, GetShaderLocation(s, "ambientSky"), &e->ambSky, SHADER_UNIFORM_VEC3);
-    SetShaderValue(s, GetShaderLocation(s, "ambientGround"), &e->ambGround, SHADER_UNIFORM_VEC3);
-    SetShaderValue(s, GetShaderLocation(s, "fogColor"), &e->fog, SHADER_UNIFORM_VEC3);
-    SetShaderValue(s, GetShaderLocation(s, "fogDensity"), &e->fogDensity, SHADER_UNIFORM_FLOAT);
-    SetShaderValue(s, GetShaderLocation(s, "viewPos"), &G.rig.cam.position, SHADER_UNIFORM_VEC3);
+static void ApplyEnv(Shader s, const LitLocs* l, const Env* e) {
+    SetShaderValue(s, l->sunDir, &e->sunDir, SHADER_UNIFORM_VEC3);
+    SetShaderValue(s, l->sunColor, &e->sunColor, SHADER_UNIFORM_VEC3);
+    SetShaderValue(s, l->ambientSky, &e->ambSky, SHADER_UNIFORM_VEC3);
+    SetShaderValue(s, l->ambientGround, &e->ambGround, SHADER_UNIFORM_VEC3);
+    SetShaderValue(s, l->fogColor, &e->fog, SHADER_UNIFORM_VEC3);
+    SetShaderValue(s, l->fogDensity, &e->fogDensity, SHADER_UNIFORM_FLOAT);
+    SetShaderValue(s, l->viewPos, &G.rig.cam.position, SHADER_UNIFORM_VEC3);
     float sh = G.settings.shadows ? e->shadow : 0.0f;
-    SetShaderValue(s, GetShaderLocation(s, "shadowStrength"), &sh, SHADER_UNIFORM_FLOAT);
-    SetShaderValueMatrix(s, GetShaderLocation(s, "lightVP"), s_lightVP);
-    SetShaderValue(s, GetShaderLocation(s, "time"), &G.time, SHADER_UNIFORM_FLOAT);
+    SetShaderValue(s, l->shadowStrength, &sh, SHADER_UNIFORM_FLOAT);
+    SetShaderValueMatrix(s, l->lightVP, s_lightVP);
+    SetShaderValue(s, l->time, &G.time, SHADER_UNIFORM_FLOAT);
     int post = s_postActive ? 1 : 0;
-    SetShaderValue(s, GetShaderLocation(s, "postEnabled"), &post, SHADER_UNIFORM_INT);
-    SetShaderValue(s, GetShaderLocation(s, "windowGlow"), &e->glow, SHADER_UNIFORM_FLOAT);
+    SetShaderValue(s, l->postEnabled, &post, SHADER_UNIFORM_INT);
+    SetShaderValue(s, l->windowGlow, &e->glow, SHADER_UNIFORM_FLOAT);
 }
 
 /* ------------------------------------------------------------------ */
@@ -994,12 +1028,12 @@ static void GatherLights(void) {
     Shader sh[2] = {ShaderLit(), ShaderLitSkinned()};
 
     for (int s = 0; s < 2; s++) {
-        SetShaderValue(sh[s], GetShaderLocation(sh[s], "lightCount"), &count, SHADER_UNIFORM_INT);
+        SetShaderValue(sh[s], s_litLocs[s].lightCount, &count, SHADER_UNIFORM_INT);
 
         if (count > 0) {
-            SetShaderValueV(sh[s], GetShaderLocation(sh[s], "lightPosRadius"), pr,
+            SetShaderValueV(sh[s], s_litLocs[s].lightPosRadius, pr,
                             SHADER_UNIFORM_VEC4, count);
-            SetShaderValueV(sh[s], GetShaderLocation(sh[s], "lightColor"), lc, SHADER_UNIFORM_VEC3,
+            SetShaderValueV(sh[s], s_litLocs[s].lightColor, lc, SHADER_UNIFORM_VEC3,
                             count);
         }
     }
@@ -1829,9 +1863,9 @@ void RenderWorld(void) {
     }
 
     ShadowPass(&env);
-    ApplyEnv(ShaderLit(), &env);
-    ApplyEnv(ShaderLitSkinned(), &env);
-    ApplyEnv(s_waterShader, &env);
+    ApplyEnv(ShaderLit(), &s_litLocs[LIT_PLAIN], &env);
+    ApplyEnv(ShaderLitSkinned(), &s_litLocs[LIT_SKINNED], &env);
+    ApplyEnv(s_waterShader, &s_litLocs[LIT_WATER], &env);
     GatherLights();
 
     if (s_postActive) {
